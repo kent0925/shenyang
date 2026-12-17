@@ -1,11 +1,57 @@
-export default async function handler(req: any, res: any) {
-  // 設定 CORS 標頭
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+// 刻意不跨檔匯入：Vercel 與本機 Node 對 ESM 副檔名解析不同，保持本檔自足。
 
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
+const header = (req: any, name: string): string =>
+  String((Array.isArray(req.headers?.[name]) ? req.headers[name][0] : req.headers?.[name]) || '');
+
+const hostOf = (value: string): string => {
+  try { return new URL(value).hostname.toLowerCase(); } catch { return ''; }
+};
+
+/** 只接受本站前端（或本機開發）發出的請求；可被非瀏覽器偽造，僅防跨站濫用。 */
+function isSameSiteRequest(req: any): boolean {
+  const secFetchSite = header(req, 'sec-fetch-site');
+  if (secFetchSite === 'cross-site' || secFetchSite === 'same-site') return false;
+  if (secFetchSite === 'same-origin') return true;
+  const requestHost = (header(req, 'x-forwarded-host') || header(req, 'host')).split(':')[0].toLowerCase();
+  const clientHost = hostOf(header(req, 'origin') || header(req, 'referer'));
+  if (!requestHost || !clientHost) return false;
+  const isLocal = (h: string) => h === 'localhost' || h === '127.0.0.1';
+  return clientHost === requestHost || (isLocal(clientHost) && isLocal(requestHost));
+}
+
+// 每個 IP 每分鐘最多 30 次查詢（記憶體內，每個 Serverless 執行個體各自計算，屬盡力而為）
+const RATE_LIMIT = 30;
+const RATE_WINDOW_MS = 60 * 1000;
+const buckets = new Map<string, { count: number; resetAt: number }>();
+
+function hitRateLimit(req: any): number {
+  const ip = header(req, 'x-forwarded-for').split(',')[0].trim() || req.socket?.remoteAddress || 'unknown';
+  const now = Date.now();
+  let bucket = buckets.get(ip);
+  if (!bucket || bucket.resetAt <= now) {
+    if (buckets.size > 5000) buckets.clear();
+    bucket = { count: 0, resetAt: now + RATE_WINDOW_MS };
+    buckets.set(ip, bucket);
+  }
+  bucket.count += 1;
+  return bucket.count > RATE_LIMIT ? Math.ceil((bucket.resetAt - now) / 1000) : 0;
+}
+
+export default async function handler(req: any, res: any) {
+  // 僅供本站前端使用：不設定 CORS 標頭，瀏覽器會拒絕其他網站讀取回應
+  if (req.method !== 'GET') {
+    res.setHeader('Allow', 'GET');
+    return res.status(405).json({ found: false, error: '僅支援 GET 請求方法' });
+  }
+
+  if (!isSameSiteRequest(req)) {
+    return res.status(403).json({ found: false, error: '拒絕跨來源存取請求' });
+  }
+
+  const retryAfterSec = hitRateLimit(req);
+  if (retryAfterSec > 0) {
+    res.setHeader('Retry-After', String(retryAfterSec));
+    return res.status(429).json({ found: false, error: '查詢過於頻繁，請稍後再試。' });
   }
 
   const taxId = (req.query?.taxId as string || '').trim();

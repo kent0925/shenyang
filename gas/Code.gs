@@ -41,6 +41,19 @@ function createErrorResponse(code, message) {
 }
 
 /**
+ * 固定時間字串比對：避免以回應時間差推測密鑰內容
+ */
+function secureStringEquals(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false;
+  var diff = provided.length ^ expected.length;
+  for (var i = 0; i < expected.length; i++) {
+    var p = i < provided.length ? provided.charCodeAt(i) : 0;
+    diff |= p ^ expected.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+/**
  * Web App HTTP GET 入口（不提供資料操作）
  */
 function doGet(e) {
@@ -72,7 +85,7 @@ function doPost(e) {
 
     // 1. 權限驗證：核對 API_SHARED_SECRET
     var expectedSecret = getApiSharedSecret();
-    if (!expectedSecret || expectedSecret.trim() === '' || secret !== expectedSecret) {
+    if (!expectedSecret || expectedSecret.trim() === '' || !secureStringEquals(secret, expectedSecret)) {
       Logger.log('[API] 授權失敗 (action: ' + actionName + ')');
       return createErrorResponse('UNAUTHORIZED', '未授權的 API 請求');
     }
