@@ -11,6 +11,7 @@ import {
   Receipt,
   Stamp,
   TableProperties,
+  Wallet,
 } from 'lucide-react';
 
 export type FormTab = 'seal' | 'payment' | 'claims' | 'records' | 'master';
@@ -56,7 +57,7 @@ export const TabNav: React.FC<Props> = ({ activeTab, claimSection = 'cycle', his
         </button>
 
         <button type="button" onClick={() => onChange({ tab: 'claims', section: claimSection })} aria-current={claimsActive ? 'page' : undefined} className={topLevelClass(claimsActive)}>
-          <Receipt className="w-4 h-4 flex-shrink-0" />
+          <Wallet className="w-4 h-4 flex-shrink-0" />
           <span>請款管理</span>
         </button>
 

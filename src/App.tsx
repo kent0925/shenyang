@@ -1,16 +1,14 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useRef, useCallback, useEffect, lazy, Suspense } from 'react';
 import { flushSync } from 'react-dom';
 import { Header } from './components/layout/Header';
 import { TabNav, FormTab, NavigationTarget } from './components/layout/TabNav';
 import { SealApprovalForm } from './components/forms/SealApprovalForm';
 import { PaymentRequestForm } from './components/forms/PaymentRequestForm';
-import { FormRecordsPanel, type FormRecordsViewState } from './components/forms/FormRecordsPanel';
+import type { FormRecordsViewState } from './components/forms/FormRecordsPanel';
 import { OpenSavedFormDialog } from './components/forms/OpenSavedFormDialog';
 import { AttachmentSection } from './components/forms/AttachmentSection';
 import { useFormAttachments } from './services/useFormAttachments';
 import { ATTACHMENT_PARTIAL_FAILURE } from './services/formAttachments';
-import { MasterDataPanel } from './components/master-data/MasterDataPanel';
-import { BillingCyclesPanel } from './components/master-data/BillingCyclesPanel';
 import { PreviewModal } from './components/preview/PreviewModal';
 import { SealApprovalView } from './components/preview/SealApprovalView';
 import { PaymentRequestView } from './components/preview/PaymentRequestView';
@@ -19,9 +17,6 @@ import { createInitialPaymentRequestData, PaymentRequestData } from './models/pa
 import type { FormRecord } from './models/backend';
 import { storageService } from './services/storage';
 import { deserializeSealApproval, deserializePaymentRequest, extractYearFromDate } from './services/formAdapters';
-import { generateSealApprovalExcel } from './generators/excel/sealApprovalExcel';
-import { generatePaymentRequestExcel } from './generators/excel/paymentRequestExcel';
-import { generatePdfFromElement } from './generators/pdf/pdfHelper';
 import { getSealApprovalBaseFilename, getPaymentRequestBaseFilename } from './utils/filename';
 import { validateTaxId } from './services/companyLookup';
 import { parseSafeAmount } from './services/budgetUsage';
@@ -49,6 +44,42 @@ interface PendingArchiveInfo {
   version: number;
 }
 
+// 非首屏分頁與檔案產生器改為按需載入，縮小首次載入體積
+const FormRecordsPanel = lazy(() => import('./components/forms/FormRecordsPanel').then(m => ({ default: m.FormRecordsPanel })));
+const MasterDataPanel = lazy(() => import('./components/master-data/MasterDataPanel').then(m => ({ default: m.MasterDataPanel })));
+const BillingCyclesPanel = lazy(() => import('./components/master-data/BillingCyclesPanel').then(m => ({ default: m.BillingCyclesPanel })));
+
+const loadSealExcel = () => import('./generators/excel/sealApprovalExcel');
+const loadPaymentExcel = () => import('./generators/excel/paymentRequestExcel');
+const loadPdfHelper = () => import('./generators/pdf/pdfHelper');
+type SealExcelModule = typeof import('./generators/excel/sealApprovalExcel');
+type PaymentExcelModule = typeof import('./generators/excel/paymentRequestExcel');
+type PdfHelperModule = typeof import('./generators/pdf/pdfHelper');
+const generateSealApprovalExcel = async (...args: Parameters<SealExcelModule['generateSealApprovalExcel']>) =>
+  (await loadSealExcel()).generateSealApprovalExcel(...args);
+const generatePaymentRequestExcel = async (...args: Parameters<PaymentExcelModule['generatePaymentRequestExcel']>) =>
+  (await loadPaymentExcel()).generatePaymentRequestExcel(...args);
+const generatePdfFromElement = async (...args: Parameters<PdfHelperModule['generatePdfFromElement']>) =>
+  (await loadPdfHelper()).generatePdfFromElement(...args);
+
+/** 瀏覽器閒置時預先載入，讓第一次存檔／切換分頁不需等待下載 */
+function preloadDeferredModules() {
+  const run = () => {
+    void loadSealExcel(); void loadPaymentExcel(); void loadPdfHelper();
+    void import('./components/forms/FormRecordsPanel');
+    void import('./components/master-data/MasterDataPanel');
+    void import('./components/master-data/BillingCyclesPanel');
+  };
+  const idle = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+  if (idle) idle(run, { timeout: 4000 }); else window.setTimeout(run, 2000);
+}
+
+const PanelFallback: React.FC = () => (
+  <div className="flex items-center justify-center gap-2 py-16 text-sm text-slate-500" role="status">
+    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />載入中…
+  </div>
+);
+
 const taipeiYear = new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'Asia/Taipei' });
 const FIRST_HISTORICAL_DATE = '1901-01-01';
 
@@ -75,6 +106,8 @@ const MainApp: React.FC = () => {
   const historicalCheckStatus = !currentHistoricalLookup ? 'checking' : currentHistoricalLookup.forms ? 'ready' : 'unavailable';
   const historicalMatches = currentHistoricalLookup?.forms ? findDuplicateHistoricalClaims(paymentData, currentHistoricalLookup.forms) : [];
   const historicalSaveBlocked = Boolean(historicalProjectId && (historicalCheckStatus === 'checking' || historicalMatches.length));
+
+  useEffect(() => { preloadDeferredModules(); }, []);
 
   useEffect(() => {
     if (!historicalProjectId) {
@@ -774,7 +807,7 @@ const MainApp: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-100">
+    <div className="min-h-screen flex flex-col bg-gradient-to-b from-slate-50 to-slate-100">
       <Header
         onOpenSavedForm={() => setIsOpenSavedForm(true)}
         onOpenNewForm={() => {
@@ -831,6 +864,7 @@ const MainApp: React.FC = () => {
               return;
             }
             setStatusMessage(null);
+            if (target.tab !== activeTab) window.scrollTo({ top: 0, behavior: 'smooth' });
             setActiveTab(target.tab);
             if (target.tab === 'master') setMasterSection(target.section);
             clearFormErrors();
@@ -838,7 +872,7 @@ const MainApp: React.FC = () => {
 
           {/* 表單填寫區 或 紀錄區 或 主檔管理區 */}
           <div className="p-4 sm:p-6 lg:p-8">
-            <fieldset disabled={isProcessing} className="min-w-0">
+            <fieldset key={activeTab} disabled={isProcessing} className="min-w-0 animate-fade-in">
             {activeTab === 'seal' && (
               <SealApprovalForm
                 data={sealData}
@@ -872,6 +906,7 @@ const MainApp: React.FC = () => {
                 />
               </>
             )}
+            <Suspense fallback={<PanelFallback />}>
             {activeTab === 'records' && (
               <FormRecordsPanel
                 onOpenForm={handleOpenForm}
@@ -888,6 +923,7 @@ const MainApp: React.FC = () => {
                 onRefreshDatabaseYears={() => setYearListRevision(revision => revision + 1)}
               />
             )}
+            </Suspense>
             </fieldset>
             {isFormTab && !historicalPaymentActive && <AttachmentSection
               key={`${activeTab}-${activeTab === 'seal' ? currentSealFormId : currentPaymentFormId}`}

@@ -65,7 +65,7 @@ const SAFE_ERROR_MESSAGES: Record<string, string> = {
   UPSTREAM_PARSE_ERROR: '後端資料格式解析失敗，請稍後再試。',
   PROXY_NETWORK_ERROR: '伺服器代理連線逾時或網路錯誤，請稍後再試。',
   NETWORK_FAILURE: '無法連線至後端伺服器，請檢查網路連線。',
-  INVALID_JSON: '伺服器回應格式非合法 JSON。',
+  INVALID_JSON: '暫時無法取得伺服器回應，請確認網路連線或稍後再試。',
   METHOD_NOT_ALLOWED: '僅支援 POST 請求方法。',
   INTERNAL_ERROR: '伺服器處理請求時發生錯誤，請稍後再試。',
   HTTP_ERROR: '伺服器連線回應異常，請稍後再試。',

@@ -472,7 +472,7 @@ export const VendorsPanel: React.FC = () => {
           <div className="py-16 flex flex-col items-center justify-center text-slate-400 gap-2">
             <Building2 className="w-8 h-8 text-slate-300" />
             <span className="text-sm">
-              {searchQuery ? '找不到符合條件的廠商' : '目前尚無廠商資料，請點選上方「新增廠商」'}
+              {searchQuery ? '找不到符合條件的廠商' : apiError ? '目前無法載入廠商資料，請稍後重新整理再試' : '目前尚無廠商資料，請點選上方「新增廠商」'}
             </span>
           </div>
         ) : (

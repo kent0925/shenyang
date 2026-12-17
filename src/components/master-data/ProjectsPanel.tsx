@@ -256,7 +256,7 @@ export const ProjectsPanel: React.FC = () => {
           <div className="py-16 flex flex-col items-center justify-center text-slate-400 gap-2">
             <FolderKanban className="w-8 h-8 text-slate-300" />
             <span className="text-sm">
-              {searchQuery ? '找不到符合條件的專案' : '目前尚無專案資料，請點選上方「新增專案」'}
+              {searchQuery ? '找不到符合條件的專案' : apiError ? '目前無法載入專案資料，請稍後點「重新整理」再試' : '目前尚無專案資料，請點選上方「新增專案」'}
             </span>
           </div>
         ) : (
