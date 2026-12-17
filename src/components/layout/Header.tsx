@@ -1,5 +1,6 @@
 import React from 'react';
 import { FileSpreadsheet, FolderOpen, PlusCircle } from 'lucide-react';
+import { appVersion } from '../../utils/appVersion';
 
 interface Props {
   onOpenSavedForm: () => void;
@@ -20,7 +21,16 @@ export const Header: React.FC<Props> = ({ onOpenSavedForm, onOpenNewForm, newFor
           </div>
           <div>
             <h1 className="text-sm font-bold leading-tight tracking-tight text-slate-900 sm:text-lg">簽呈計價表單產生器</h1>
-            <p className="hidden text-xs text-slate-500 sm:block">用印簽呈 · 請款 · 主檔管理</p>
+            <p className="flex items-center gap-1.5 text-[11px] leading-tight text-slate-500 sm:text-xs">
+              <span className="hidden sm:inline">用印簽呈 · 請款 · 主檔管理</span>
+              <span
+                title={appVersion.detail}
+                aria-label={`目前版本 ${appVersion.shortLabel}，建置於 ${appVersion.buildTimeText}`}
+                className={`cursor-help rounded px-1.5 py-px font-mono text-[10px] sm:text-[11px] ${appVersion.isDev ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600'}`}
+              >
+                {appVersion.shortLabel}
+              </span>
+            </p>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
