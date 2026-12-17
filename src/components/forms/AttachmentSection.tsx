@@ -58,7 +58,13 @@ export function AttachmentSection({ formId, version, projectName, date, pending,
       {pending.length === 0 && <p className="text-sm text-slate-600">目前沒有待歸檔的附件。</p>}
       {pending.map(item => <div key={item.attachmentId} className="flex justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3 text-sm">
         <div className="min-w-0"><p className="font-medium break-all">{item.displayName}</p>
-          <p className="text-slate-500">{item.type === 'construction' ? `施工照片紀錄 · ${item.metadata?.photoCount} 張照片` : '一般附件'} · {(item.files.reduce((sum, f) => sum + f.blob.size, 0) / 1024 / 1024).toFixed(2)} MB · {item.status === 'pending' ? '待歸檔' : item.status === 'uploading' ? '上傳中' : '上傳失敗'}</p>
+          <p className="text-slate-500">{item.type === 'construction' ? `施工照片紀錄 · ${item.metadata?.photoCount} 張照片` : '一般附件'} · {(item.files.reduce((sum, f) => sum + f.blob.size, 0) / 1024 / 1024).toFixed(2)} MB · {item.status === 'pending' ? '待歸檔' : item.status === 'uploading' ? `上傳中${item.progress !== undefined ? ` ${Math.round(item.progress * 100)}%` : ''}` : '上傳失敗'}</p>
+          {item.status === 'uploading' && (
+            <div className="mt-1.5 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-slate-200" role="progressbar"
+              aria-label={`${item.displayName} 上傳進度`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round((item.progress ?? 0) * 100)}>
+              <div className="h-full rounded-full bg-blue-600 transition-[width] duration-300" style={{ width: `${Math.round((item.progress ?? 0) * 100)}%` }} />
+            </div>
+          )}
           {item.error && <p role="alert" className="text-red-700">{item.error}</p>}</div>
         <button type="button" className="underline shrink-0 disabled:opacity-50" disabled={busy || item.status === 'uploading'} onClick={() => item.status === 'failed' ? onDiscardFailed(item.attachmentId) : onChange(pending.filter(a => a.attachmentId !== item.attachmentId))}>移除</button>
       </div>)}

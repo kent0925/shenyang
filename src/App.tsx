@@ -29,6 +29,7 @@ import { BackendApiError } from './services/backendClient';
 import { blobToBase64, downloadBlob } from './utils/fileBlob';
 import { getDatabaseYearOptions } from './utils/date';
 import { DEFAULT_FILTER_STATE } from './utils/formRecordsFilter';
+import { SaveProgress, type SaveProgressState, type SaveStepState } from './components/layout/SaveProgress';
 import {
   AlertCircle,
   Eye,
@@ -179,6 +180,24 @@ const MainApp: React.FC = () => {
     setProcessingState(busy);
   };
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  // 存檔流程的步驟進度與各步驟耗時
+  const [saveProgress, setSaveProgress] = useState<SaveProgressState | null>(null);
+  const stepStartedAt = useRef<Record<string, number>>({});
+  const setSaveStep = useCallback((key: string, state: SaveStepState) => {
+    const now = performance.now();
+    if (state === 'active') stepStartedAt.current[key] = now;
+    const started = stepStartedAt.current[key];
+    const ms = state !== 'active' && state !== 'pending' && started !== undefined ? now - started : undefined;
+    setSaveProgress(current => current && {
+      ...current,
+      steps: current.steps.map(step => step.key === key ? { ...step, state, ms: ms ?? step.ms } : step),
+    });
+  }, []);
+  useEffect(() => {
+    if (saveProgress?.totalMs === undefined) return;
+    console.info('[存檔耗時]', Object.fromEntries(saveProgress.steps.map(step =>
+      [step.label, step.ms === undefined ? '—' : `${(step.ms / 1000).toFixed(2)}s`])), `共 ${(saveProgress.totalMs / 1000).toFixed(2)}s`);
+  }, [saveProgress]);
   const footerRef = useRef<HTMLElement>(null);
   const [footerHeight, setFooterHeight] = useState(96);
 
@@ -454,15 +473,30 @@ const MainApp: React.FC = () => {
     const currentFormType = activeTab as 'seal' | 'payment';
     // 附件上傳與 Excel/PDF 歸檔互不相依，表單存檔成功後兩者同時進行以縮短等待時間。
     let attachmentTask: Promise<boolean> | null = null;
+    const saveStartedAt = performance.now();
+    stepStartedAt.current = {};
+    setSaveProgress({
+      formType: currentFormType,
+      steps: [
+        ...(currentFormType === 'payment' ? [{ key: 'history', label: '讀取前期請款', state: 'pending' as const }] : []),
+        { key: 'save', label: '存檔', state: 'pending' },
+        { key: 'excel', label: 'Excel', state: 'pending' },
+        { key: 'pdf', label: 'PDF', state: 'pending' },
+        { key: 'archive', label: '歸檔', state: 'pending' },
+        ...(attachments.pending[currentFormType].length ? [{ key: 'attachments', label: '附件', state: 'pending' as const }] : []),
+      ],
+    });
 
     try {
       let outputPaymentData = paymentData;
       let previous: PaymentPrevious | undefined;
       if (currentFormType === 'payment') {
+        setSaveStep('history', 'active');
         try {
           const prepared = await preparePaymentOutput();
           outputPaymentData = prepared.data;
           previous = prepared.previous;
+          setSaveStep('history', 'done');
         } catch {
           setSaveRequestError('無法讀取前期請款紀錄，請稍後再試。');
           setStatusMessage(null);
@@ -482,6 +516,11 @@ const MainApp: React.FC = () => {
       let targetVersion = retryArchive?.version ?? 1;
 
       // 1. 若非有效的 pending 重試狀態，先執行表單儲存
+      if (retryArchive) {
+        setSaveProgress(current => current && { ...current, steps: current.steps.filter(step => step.key !== 'save') });
+      } else {
+        setSaveStep('save', 'active');
+      }
       if (!retryArchive) {
         setStatusMessage('正在儲存最新表單資料...');
         try {
@@ -504,6 +543,7 @@ const MainApp: React.FC = () => {
             setCurrentPaymentFormId(res.id);
             setCurrentPaymentVersion(targetVersion);
           }
+          setSaveStep('save', 'done');
           // 儲存成功，記錄 pendingArchive 狀態（綁定已儲存成功的權威版本）
           setPendingArchive({
             formId: targetFormId,
@@ -528,10 +568,17 @@ const MainApp: React.FC = () => {
       }
 
       // Even unexpected attachment errors must not be reported as a formal archive failure.
-      attachmentTask = attachments.upload(currentFormType, targetFormId, targetVersion).catch(() => false);
+      if (attachments.pending[currentFormType].length) setSaveStep('attachments', 'active');
+      attachmentTask = attachments.upload(currentFormType, targetFormId, targetVersion)
+        .catch(() => false)
+        .then(ok => {
+          if (attachments.pending[currentFormType].length) setSaveStep('attachments', ok ? 'done' : 'failed');
+          return ok;
+        });
 
       // 2. 使用現有 generator 產生 Excel/XLSM Blob
       setStatusMessage('正在產生 Excel/XLSM 檔案...');
+      setSaveStep('excel', 'active');
       let excelBlob: Blob;
       let excelFileName: string;
       let excelMimeType: string;
@@ -548,8 +595,11 @@ const MainApp: React.FC = () => {
         excelBlob = await generatePaymentRequestExcel(outputPaymentData, previous);
       }
 
+      setSaveStep('excel', 'done');
+
       // 3. 使用現有 PDF generator 產生 PDF Blob
       setStatusMessage('正在排版並產生 PDF 檔案...');
+      setSaveStep('pdf', 'active');
       let pdfBlob: Blob;
       let pdfFileName: string;
       const pdfMimeType = 'application/pdf';
@@ -568,8 +618,11 @@ const MainApp: React.FC = () => {
         pdfBlob = await generatePdfFromElement(el, pdfFileName);
       }
 
+      setSaveStep('pdf', 'done');
+
       // 4. 將兩個 Blob 轉為 raw base64
       setStatusMessage('表單已儲存，正在歸檔 Excel 與 PDF…');
+      setSaveStep('archive', 'active');
       const [excelBase64, pdfBase64] = await Promise.all([
         blobToBase64(excelBlob),
         blobToBase64(pdfBlob),
@@ -593,6 +646,7 @@ const MainApp: React.FC = () => {
 
       // 6. archive 成功後，清除 pending 狀態
       setPendingArchive(null);
+      setSaveStep('archive', 'done');
 
       // 7. 本機下載 Excel/XLSM 與 PDF（重要：本機下載的 Blob 必須就是剛剛上傳歸檔的同一份 Blob）
       downloadBlob(excelBlob, excelFileName);
@@ -623,6 +677,16 @@ const MainApp: React.FC = () => {
       // 歸檔失敗時仍等待附件上傳結束，避免使用者在上傳途中再次編輯或存檔。
       if (attachmentTask && !(await attachmentTask)) setStatusMessage(ATTACHMENT_PARTIAL_FAILURE);
     } finally {
+      const totalMs = performance.now() - saveStartedAt;
+      // 尚在進行中的步驟代表在此中斷，標示為失敗；未開始的步驟維持灰色
+      setSaveProgress(current => {
+        if (!current) return current;
+        const now = performance.now();
+        const steps = current.steps.map(step => step.state === 'active'
+          ? { ...step, state: 'failed' as const, ms: now - (stepStartedAt.current[step.key] ?? now) }
+          : step);
+        return { ...current, steps, totalMs };
+      });
       setIsProcessing(false);
     }
   };
@@ -720,6 +784,7 @@ const MainApp: React.FC = () => {
     }
     setPendingArchive(current => current?.formType === kind ? null : current);
     clearFormErrors();
+    setSaveProgress(null);
     setActiveTab(kind);
     setStatusMessage(historical ? null : `已切換為全新${label}`);
     newFormDialogRef.current?.close();
@@ -771,6 +836,7 @@ const MainApp: React.FC = () => {
     attachments.clear(kind);
     setPendingArchive(current => current?.formType === kind ? null : current);
     clearFormErrors();
+    setSaveProgress(null);
     setActiveTab(kind);
     setStatusMessage(`已載入${label}表單：${record.formId}`);
     rememberOpenedForm(record, year);
@@ -866,7 +932,10 @@ const MainApp: React.FC = () => {
               return;
             }
             setStatusMessage(null);
-            if (target.tab !== activeTab) window.scrollTo({ top: 0, behavior: 'smooth' });
+            if (target.tab !== activeTab) {
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+              setSaveProgress(null);
+            }
             setActiveTab(target.tab);
             if (target.tab === 'master') setMasterSection(target.section);
             clearFormErrors();
@@ -958,6 +1027,7 @@ const MainApp: React.FC = () => {
       {/* 底部固定操作欄 (ActionBar：僅在表單填寫分頁顯示) */}
       {isFormTab && (
         <footer ref={footerRef} className="fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 py-2.5 sm:py-3 px-3 sm:px-6 shadow-lg">
+          {saveProgress && saveProgress.formType === activeTab && <SaveProgress progress={saveProgress} />}
           {(statusContent || canRetryAttachments) && (
             <div className={`mx-auto mb-2 flex max-w-5xl flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg px-3 py-2 text-sm ${attachmentStatus ? 'bg-amber-50 text-amber-900' : 'bg-slate-50 text-slate-700'}`}>
               <div role="status" className="flex items-center gap-2">{statusContent}</div>

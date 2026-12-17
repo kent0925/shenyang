@@ -27,6 +27,8 @@ export interface PendingAttachment {
   attachmentId: string; type: FormAttachment['type']; displayName: string;
   metadata: ConstructionMetadata | null; files: ProcessedAttachmentFile[];
   status: 'pending' | 'uploading' | 'failed'; error?: string;
+  /** 上傳進度 0–1（僅於上傳中顯示） */
+  progress?: number;
 }
 // Deliberately separate from formal archive retry; retains only processed blobs.
 export interface PendingAttachmentRetry {

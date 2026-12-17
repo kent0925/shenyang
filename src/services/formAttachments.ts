@@ -45,7 +45,8 @@ export function generalAttachment(file: File): PendingAttachment {
     metadata: null, files: [{ key: 'primary', fileName: file.name, blob: file.slice(0, file.size, mime) }], status: 'pending' };
 }
 
-export async function uploadAttachment(formId: string, version: number, attachment: PendingAttachment): Promise<void> {
+export async function uploadAttachment(formId: string, version: number, attachment: PendingAttachment,
+  onProgress?: (fraction: number) => void): Promise<void> {
   const identity = { formId, expectedVersion: version, attachmentId: attachment.attachmentId };
   const files: AttachmentFileInfo[] = [];
   for (const file of attachment.files) {
@@ -55,12 +56,18 @@ export async function uploadAttachment(formId: string, version: number, attachme
     ...identity, type: attachment.type, displayName: attachment.displayName, metadata: attachment.metadata, files,
   });
   if (begun.published) return;
+  // 進度：資料分塊佔 95%，最後 5% 留給伺服器端完成確認
+  const totalBytes = attachment.files.reduce((sum, file) => sum + file.blob.size, 0) || 1;
+  let sentBytes = 0;
+  onProgress?.(0.02);
   for (const file of attachment.files) {
     for (let offset = 0, index = 0; offset < file.blob.size; offset += ATTACHMENT_CHUNK_SIZE, index++) {
       const chunk = file.blob.slice(offset, offset + ATTACHMENT_CHUNK_SIZE);
       await backendClient.request('uploadFormAttachmentChunk', {
         ...identity, fileKey: file.key, index, base64: await blobToBase64(chunk), chunkSha256: await sha256(chunk),
       });
+      sentBytes += chunk.size;
+      onProgress?.(Math.max(0.02, (sentBytes / totalBytes) * 0.95));
     }
     await backendClient.request('finalizeFormAttachmentFile', { ...identity, fileKey: file.key });
   }
@@ -75,15 +82,18 @@ export async function retryAttachments(retry: PendingAttachmentRetry,
   const worker = async () => {
     for (let attachment = queue.shift(); attachment; attachment = queue.shift()) {
       const id = attachment.attachmentId;
-      remaining = remaining.map(a => a.attachmentId === id ? { ...a, status: 'uploading', error: undefined } : a);
+      remaining = remaining.map(a => a.attachmentId === id ? { ...a, status: 'uploading', error: undefined, progress: 0 } : a);
       onChange(remaining);
       try {
-        await uploadAttachment(retry.formId, retry.version, attachment);
+        await uploadAttachment(retry.formId, retry.version, attachment, fraction => {
+          remaining = remaining.map(a => a.attachmentId === id && a.status === 'uploading' ? { ...a, progress: fraction } : a);
+          onChange(remaining);
+        });
         remaining = remaining.filter(a => a.attachmentId !== id);
       } catch (error) {
         const conflict = (error as { code?: string }).code === 'VERSION_CONFLICT';
         const message = conflict ? ATTACHMENT_CONFLICT : error instanceof Error ? error.message : '附件上傳失敗，請重試。';
-        remaining = remaining.map(a => a.attachmentId === id ? { ...a, status: 'failed', error: message } : a);
+        remaining = remaining.map(a => a.attachmentId === id ? { ...a, status: 'failed', error: message, progress: undefined } : a);
       }
       onChange(remaining);
     }
