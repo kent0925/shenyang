@@ -13,7 +13,7 @@ import { MasterSearch, masterAddButtonClass, masterToolbarClass } from './Master
 import { BudgetClaimSummaryButton } from './BudgetClaimSummary';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { backendStorageService } from '../../services/backendStorage';
-import { BackendApiError } from '../../services/backendClient';
+import { BackendApiError, invalidateReadCache } from '../../services/backendClient';
 import { getEffectiveBudget } from '../../services/budgetUsage';
 import type { BudgetItem, Project, Vendor, SubProject, SaveBudgetItemPayload, FinancialSummary } from '../../models/backend';
 import { getDatabaseYearOptions } from '../../utils/date';
@@ -161,6 +161,7 @@ export const BudgetItemsPanel: React.FC<Props> = ({ databaseYears, onRefreshData
   const refreshBudgetList = () => setListRevision(revision => revision + 1);
 
   const handleRefresh = () => {
+    invalidateReadCache();
     void loadReferenceData();
     refreshBudgetList();
     refreshSummary();

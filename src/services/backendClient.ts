@@ -151,15 +151,90 @@ export async function requestJson<T>(url: string, body: any): Promise<T> {
  */
 export async function sendBackendRequest<T, P extends object = object>(
   action: string,
-  payload: P = {} as P
+  payload: P = {} as P,
+  options: { fresh?: boolean } = {}
 ): Promise<T> {
-  return requestJson<T>('/api/backend', {
-    action,
-    payload,
-  });
+  const send = () => requestJson<T>('/api/backend', { action, payload });
+
+  if (!CACHEABLE_ACTIONS.has(action)) {
+    // 任何寫入動作都會讓已快取的讀取結果失效（送出前後各清一次，涵蓋處理期間的讀取）
+    if (!UNCACHED_READ_ACTIONS.has(action)) {
+      invalidateReadCache();
+      try {
+        return await send();
+      } finally {
+        invalidateReadCache();
+      }
+    }
+    return send();
+  }
+
+  const key = action + '\u0000' + JSON.stringify(payload);
+  const now = Date.now();
+  const cached = readCache.get(key);
+  if (!options.fresh && cached && (cached.pending || cached.expiresAt > now)) {
+    return cloneData(await cached.promise) as T;
+  }
+
+  const generation = cacheGeneration;
+  const promise = send();
+  const entry: ReadCacheEntry = { promise, pending: true, expiresAt: 0 };
+  readCache.set(key, entry);
+  try {
+    const data = await promise;
+    if (generation === cacheGeneration && readCache.get(key) === entry) {
+      entry.pending = false;
+      entry.expiresAt = Date.now() + READ_CACHE_TTL_MS;
+    }
+    return cloneData(data) as T;
+  } catch (error) {
+    // 失敗結果不快取，下次（例如按「重試」）一定重新向後端讀取
+    if (readCache.get(key) === entry) readCache.delete(key);
+    throw error;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 讀取快取：同一筆查詢在短時間內重複開啟（切換分頁、開關對話框）時直接使用上次結果，
+// 同時進行中的相同查詢也只會送出一次。任何寫入動作或「重新整理」都會清除快取。
+// ---------------------------------------------------------------------------
+
+const READ_CACHE_TTL_MS = 60 * 1000;
+
+const CACHEABLE_ACTIONS = new Set([
+  'listProjects', 'listSubProjects', 'listVendors', 'listBudgetItems', 'listDatabaseYears',
+  'listBillingCycleRules', 'listBillingPeriods', 'getBillingPeriodReport', 'getAnnualBillingReport',
+  'listMonthlyClaims', 'getFinancialSummary',
+]);
+
+/** 不改變資料、但也不適合快取的讀取（檔案內容、即時檢查） */
+const UNCACHED_READ_ACTIONS = new Set([
+  'health', 'previewBillingCycleRule', 'getArchivedFormFile', 'getFormAttachmentFileInfo', 'getFormAttachmentFileChunk',
+  // 表單與附件清單一律即時讀取：開啟編輯需要最新版本號，紀錄列表需反映最新狀態
+  'listForms', 'getForm', 'listArchivedFormVersions', 'listFormAttachments',
+]);
+
+interface ReadCacheEntry {
+  promise: Promise<unknown>;
+  pending: boolean;
+  expiresAt: number;
+}
+
+const readCache = new Map<string, ReadCacheEntry>();
+let cacheGeneration = 0;
+
+/** 清除所有讀取快取（寫入後或使用者按「重新整理」時） */
+export function invalidateReadCache(): void {
+  readCache.clear();
+  cacheGeneration++;
+}
+
+function cloneData<T>(data: T): T {
+  return data === undefined || data === null ? data : structuredClone(data);
 }
 
 export const backendClient = {
   request: sendBackendRequest,
   requestJson,
+  invalidateReadCache,
 };

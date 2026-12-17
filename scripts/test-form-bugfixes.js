@@ -55,6 +55,8 @@ try {
   const restoredTaxIds = await dates.evaluate(async () => {
     const { deserializePaymentRequest, serializePaymentRequest } = await import('/src/services/formAdapters.ts');
     const { backendStorageService } = await import('/src/services/backendStorage.ts');
+    const { invalidateReadCache } = await import('/src/services/backendClient.ts');
+    invalidateReadCache(); // 此頁先前已快取空白廠商清單，改用新的模擬回應
     const [vendor] = await backendStorageService.listVendors();
     const fromSnapshot = deserializePaymentRequest({ formType: 'payment_request', payloadJson: '{"vendorTaxId":830863}' });
     const fromForm = deserializePaymentRequest({ formType: 'payment_request', payloadJson: '{}', vendorTaxId: '830863' });

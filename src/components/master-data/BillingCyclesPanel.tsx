@@ -16,6 +16,7 @@ import {
   TableProperties,
 } from 'lucide-react';
 import { backendStorageService } from '../../services/backendStorage';
+import { invalidateReadCache } from '../../services/backendClient';
 import { MasterClaimSheetView } from './MasterClaimSheetView';
 import type {
   AnnualBillingReport,
@@ -491,7 +492,7 @@ export const BillingCyclesPanel: React.FC<Props> = ({ focusSection = 'cycle' }) 
                 </div>
                 <button
                   type="button"
-                  onClick={() => loadMonthlyReport(selectedPeriodId)}
+                  onClick={() => { invalidateReadCache(); void loadMonthlyReport(selectedPeriodId); }}
                   disabled={!selectedPeriodId || isLoadingMonthly}
                   className="px-4 py-1.5 bg-slate-800 text-white rounded-md text-xs font-medium hover:bg-slate-900 disabled:opacity-50 transition flex items-center justify-center gap-1.5"
                 >
@@ -789,7 +790,7 @@ export const BillingCyclesPanel: React.FC<Props> = ({ focusSection = 'cycle' }) 
 
                   <button
                     type="button"
-                    onClick={() => loadAnnualReport(selectedYear, rangeMode, startMonth, endMonth)}
+                    onClick={() => { invalidateReadCache(); void loadAnnualReport(selectedYear, rangeMode, startMonth, endMonth); }}
                     disabled={isLoadingAnnual || (rangeMode === 'custom' && startMonth > endMonth)}
                     className="px-4 py-1.5 bg-slate-800 text-white rounded-md text-xs font-medium hover:bg-slate-900 disabled:opacity-50 transition flex items-center justify-center gap-1.5 shrink-0"
                   >

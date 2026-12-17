@@ -14,7 +14,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { backendStorageService } from '../../services/backendStorage';
 import { ArchivedAttachments } from './AttachmentSection';
-import { BackendApiError } from '../../services/backendClient';
+import { BackendApiError, invalidateReadCache } from '../../services/backendClient';
 import { getFormRecordTitle } from '../../services/formAdapters';
 import type { FormRecord, FormType, ArchivedVersionItem } from '../../models/backend';
 import { base64ToBlob, downloadBlob, printBlobPdf } from '../../utils/fileBlob';
@@ -161,6 +161,7 @@ export const FormRecordsPanel: React.FC<Props> = ({ onOpenForm, databaseYears, v
   };
 
   const refreshList = () => {
+    invalidateReadCache();
     setApiError(null);
     setListRevision(current => current + 1);
   };

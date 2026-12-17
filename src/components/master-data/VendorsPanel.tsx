@@ -12,7 +12,7 @@
 import { MasterSearch, masterAddButtonClass, masterToolbarClass } from './MasterSearch';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { backendStorageService } from '../../services/backendStorage';
-import { BackendApiError } from '../../services/backendClient';
+import { BackendApiError, invalidateReadCache } from '../../services/backendClient';
 import { loadBanks, findBankByCode, findBranchByCode, type BankItem } from '../../services/bankLookup';
 import { validateTaxId } from '../../services/companyLookup';
 import type { Vendor, VendorBankAccount, SaveVendorPayload } from '../../models/backend';
@@ -425,7 +425,7 @@ export const VendorsPanel: React.FC = () => {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={loadInitialData}
+            onClick={() => { invalidateReadCache(); void loadInitialData(); }}
             disabled={isLoading}
             className="flex items-center gap-1.5 px-3 py-2 text-slate-600 hover:text-slate-900 border border-slate-200 hover:bg-slate-50 rounded-lg text-sm transition disabled:opacity-50"
             title="重新整理"
