@@ -34,14 +34,10 @@ function attVersion(record, p) {
   }
 }
 function attRoot(record, create) {
-  var folder = DriveApp.getFolderById(getDriveRootFolderId());
+  var root = DriveApp.getFolderById(getDriveRootFolderId());
   var path = ['表單歸檔', record.formId.match(/^FRM-(\d{4})-/)[1],
     record.formType === 'payment_request' ? '請款單' : '用印簽呈', record.formId, 'attachments'];
-  for (var i = 0; i < path.length; i++) {
-    folder = create ? getOrCreateChildFolder(folder, path[i]) : findChildFolderByName(folder, path[i]);
-    if (!folder) return null;
-  }
-  return folder;
+  return resolveFolderPathCached(root, path, create);
 }
 function attFile(folder, name) {
   var it = folder.getFilesByName(name);

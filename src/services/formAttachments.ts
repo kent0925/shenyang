@@ -6,6 +6,31 @@ import type { AttachmentFileInfo, FormAttachment, PendingAttachment, PendingAtta
 export const ATTACHMENT_CONFLICT = '表單版本已更新，請重新載入最新版後重新加入附件。';
 export const ATTACHMENT_PARTIAL_FAILURE = '表單與正式文件已儲存完成，但部分附件尚未上傳成功。';
 
+/** 附件下載同時進行的分塊數（每塊各自經過 Vercel → GAS，並行可大幅縮短總時間） */
+const DOWNLOAD_CONCURRENCY = 4;
+/** 同時上傳的附件數（同一附件內的分塊必須依序上傳） */
+const UPLOAD_CONCURRENCY = 2;
+
+/** 以固定並行數執行工作，保留結果順序；任何一個失敗即整體失敗 */
+async function runWithConcurrency<T>(count: number, limit: number, task: (index: number) => Promise<T>): Promise<T[]> {
+  const results = new Array<T>(count);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < count) {
+      const index = next++;
+      try {
+        results[index] = await task(index);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, count) }, worker));
+  return results;
+}
+
 export async function sha256(blob: Blob): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
@@ -45,19 +70,25 @@ export async function uploadAttachment(formId: string, version: number, attachme
 export async function retryAttachments(retry: PendingAttachmentRetry,
   onChange: (attachments: PendingAttachment[]) => void): Promise<PendingAttachment[]> {
   let remaining = retry.attachments;
-  for (const attachment of retry.attachments) {
-    remaining = remaining.map(a => a.attachmentId === attachment.attachmentId ? { ...a, status: 'uploading', error: undefined } : a);
-    onChange(remaining);
-    try {
-      await uploadAttachment(retry.formId, retry.version, attachment);
-      remaining = remaining.filter(a => a.attachmentId !== attachment.attachmentId);
-    } catch (error) {
-      const conflict = (error as { code?: string }).code === 'VERSION_CONFLICT';
-      const message = conflict ? ATTACHMENT_CONFLICT : error instanceof Error ? error.message : '附件上傳失敗，請重試。';
-      remaining = remaining.map(a => a.attachmentId === attachment.attachmentId ? { ...a, status: 'failed', error: message } : a);
+  const queue = [...retry.attachments];
+  // 各附件互相獨立，限量並行上傳；每個附件的成功或失敗各自記錄，不會中斷其他附件。
+  const worker = async () => {
+    for (let attachment = queue.shift(); attachment; attachment = queue.shift()) {
+      const id = attachment.attachmentId;
+      remaining = remaining.map(a => a.attachmentId === id ? { ...a, status: 'uploading', error: undefined } : a);
+      onChange(remaining);
+      try {
+        await uploadAttachment(retry.formId, retry.version, attachment);
+        remaining = remaining.filter(a => a.attachmentId !== id);
+      } catch (error) {
+        const conflict = (error as { code?: string }).code === 'VERSION_CONFLICT';
+        const message = conflict ? ATTACHMENT_CONFLICT : error instanceof Error ? error.message : '附件上傳失敗，請重試。';
+        remaining = remaining.map(a => a.attachmentId === id ? { ...a, status: 'failed', error: message } : a);
+      }
+      onChange(remaining);
     }
-    onChange(remaining);
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, queue.length) }, worker));
   return remaining;
 }
 
@@ -71,12 +102,11 @@ export function cancelFormAttachmentUpload(formId: string, expectedVersion: numb
 export async function downloadAttachment(formId: string, version: number, attachmentId: string): Promise<{ blob: Blob; fileName: string }> {
   const identity = { formId, version, attachmentId };
   const info = await backendClient.request<AttachmentFileInfo & { chunkCount: number }>('getFormAttachmentFileInfo', identity);
-  const chunks: Blob[] = [];
-  for (let index = 0; index < info.chunkCount; index++) {
+  const chunks = await runWithConcurrency(info.chunkCount, DOWNLOAD_CONCURRENCY, async index => {
     const chunk = await backendClient.request<{ base64: string; index: number }>('getFormAttachmentFileChunk', { ...identity, index });
     if (chunk.index !== index) throw new Error('附件分塊順序錯誤。');
-    chunks.push(base64ToBlob(chunk.base64, info.mimeType));
-  }
+    return base64ToBlob(chunk.base64, info.mimeType);
+  });
   const blob = new Blob(chunks, { type: info.mimeType });
   if (blob.size !== info.size || await sha256(blob) !== info.sha256) throw new Error('附件下載不完整，請重試。');
   return { blob, fileName: info.fileName };

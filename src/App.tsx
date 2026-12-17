@@ -452,6 +452,8 @@ const MainApp: React.FC = () => {
     setIsProcessing(true);
 
     const currentFormType = activeTab as 'seal' | 'payment';
+    // 附件上傳與 Excel/PDF 歸檔互不相依，表單存檔成功後兩者同時進行以縮短等待時間。
+    let attachmentTask: Promise<boolean> | null = null;
 
     try {
       let outputPaymentData = paymentData;
@@ -525,6 +527,9 @@ const MainApp: React.FC = () => {
         throw new Error('未取得有效表單編號，無法進行產檔歸檔');
       }
 
+      // Even unexpected attachment errors must not be reported as a formal archive failure.
+      attachmentTask = attachments.upload(currentFormType, targetFormId, targetVersion).catch(() => false);
+
       // 2. 使用現有 generator 產生 Excel/XLSM Blob
       setStatusMessage('正在產生 Excel/XLSM 檔案...');
       let excelBlob: Blob;
@@ -594,15 +599,10 @@ const MainApp: React.FC = () => {
       downloadBlob(pdfBlob, pdfFileName);
 
       // 8. Formal archive/download are complete; attachment retry is independent.
-      setStatusMessage('Excel 與 PDF 已歸檔，正在上傳附件…');
-      try {
-        const attachmentSuccess = await attachments.upload(currentFormType, targetFormId, targetVersion);
-        if (!attachmentSuccess) {
-          setStatusMessage(ATTACHMENT_PARTIAL_FAILURE);
-          return;
-        }
-      } catch {
-        // Even unexpected attachment errors must not be reported as a formal archive failure.
+      if (attachments.pending[currentFormType].length) setStatusMessage('Excel 與 PDF 已歸檔，正在上傳附件…');
+      const attachmentSuccess = await attachmentTask;
+      attachmentTask = null;
+      if (!attachmentSuccess) {
         setStatusMessage(ATTACHMENT_PARTIAL_FAILURE);
         return;
       }
@@ -620,6 +620,8 @@ const MainApp: React.FC = () => {
         setArchiveError('表單已儲存，檔案歸檔未完成。' + message + '可再次點「存檔並歸檔」重試。');
       }
       setStatusMessage(null);
+      // 歸檔失敗時仍等待附件上傳結束，避免使用者在上傳途中再次編輯或存檔。
+      if (attachmentTask && !(await attachmentTask)) setStatusMessage(ATTACHMENT_PARTIAL_FAILURE);
     } finally {
       setIsProcessing(false);
     }

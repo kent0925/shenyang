@@ -61,6 +61,18 @@ function findYearRecordInMaster(masterSs, year) {
  * @return {GoogleAppsScript.Spreadsheet.Spreadsheet|null}
  */
 function getYearDatabase(year, throwOnOpenFailure) {
+  // 快取命中時跳過開啟主檔與掃描「年度設定」
+  var cache = getScriptCacheSafe();
+  var cacheKey = 'YEAR_ID_' + String(year).trim();
+  var cachedId = cache ? cache.get(cacheKey) : null;
+  if (cachedId) {
+    try {
+      return SpreadsheetApp.openById(cachedId);
+    } catch (cachedErr) {
+      cache.remove(cacheKey);
+    }
+  }
+
   var masterSs = openMasterDatabaseFast();
   var record = findYearRecordInMaster(masterSs, year);
   if (!record || !record.spreadsheetId) {
@@ -69,6 +81,9 @@ function getYearDatabase(year, throwOnOpenFailure) {
 
   try {
     var ss = SpreadsheetApp.openById(record.spreadsheetId);
+    if (cache) {
+      try { cache.put(cacheKey, record.spreadsheetId, CACHE_TTL_SECONDS); } catch (putErr) {}
+    }
     return ss;
   } catch (e) {
     Logger.log('無法開啟年度 ' + year + ' 之 Spreadsheet (' + record.spreadsheetId + '): ' + e.message);
@@ -146,5 +161,38 @@ function createYearDatabase(year) {
   cleanupDefaultSheets(yearSs, YEAR_SHEET_NAMES);
 
   Logger.log('年度資料庫 [' + getYearDatabaseName(targetYear) + '] 準備就緒，ID: ' + yearSs.getId());
+  var readyCache = getScriptCacheSafe();
+  if (readyCache) {
+    try { readyCache.put('YEAR_ID_' + targetYear, yearSs.getId(), CACHE_TTL_SECONDS); } catch (putErr) {}
+  }
+  return yearSs;
+}
+
+/**
+ * 寫入前確保年度資料庫結構完整，但不必每次都完整修復：
+ * 同一份 Schema 完成一次 createYearDatabase 後，於快取期間直接開啟並只確認工作表存在。
+ * Schema 變更（重新部署）時指紋改變，會自動再跑一次完整修復。
+ * @param {number|string} year 西元年度
+ * @return {GoogleAppsScript.Spreadsheet.Spreadsheet}
+ */
+function ensureYearDatabaseReady(year) {
+  var cache = getScriptCacheSafe();
+  var readyKey = cache ? 'YEAR_READY_' + String(year).trim() + '_' + getSchemaFingerprint() : '';
+  if (cache) {
+    var readyId = cache.get(readyKey);
+    if (readyId) {
+      try {
+        var ss = SpreadsheetApp.openById(readyId);
+        var names = ss.getSheets().map(function (sheet) { return sheet.getName(); });
+        var complete = YEAR_SHEET_NAMES.every(function (name) { return names.indexOf(name) !== -1; });
+        if (complete) return ss;
+      } catch (openErr) {}
+      cache.remove(readyKey);
+    }
+  }
+  var yearSs = createYearDatabase(year);
+  if (cache) {
+    try { cache.put(readyKey, yearSs.getId(), CACHE_TTL_SECONDS); } catch (putErr) {}
+  }
   return yearSs;
 }

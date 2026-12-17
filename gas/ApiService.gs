@@ -485,7 +485,7 @@ function handleSaveBudgetItem(payload) {
 
   var year = payload.year ? parseInt(payload.year, 10) : getCurrentYear();
   // 寫入前一律走既有 idempotent schema repair；只追加缺少欄位，絕不重建年度資料。
-  var yearSs = createYearDatabase(year);
+  var yearSs = ensureYearDatabaseReady(year);
   var sheet = yearSs.getSheetByName(SHEETS.BUDGET_ITEMS);
   var budgetItemId = payload.budgetItemId ? String(payload.budgetItemId).trim() : '';
 
@@ -1516,7 +1516,7 @@ function handleSaveForm(payload) {
       }
     }
     // FormRecord 新增 Snapshot 欄位前，先安全補齊既有年度工作表 Header。
-    var yearSs = createYearDatabase(year);
+    var yearSs = ensureYearDatabaseReady(year);
     var sheet = yearSs.getSheetByName(SHEETS.FORMS);
 
     // 安全轉換 payloadJson，防止 [object Object] 寫入
@@ -1821,11 +1821,8 @@ function handleArchiveFormFiles(payload) {
   try {
     var rootFolderId = getDriveRootFolderId();
     var rootFolder = DriveApp.getFolderById(rootFolderId);
-    var archiveRoot = getOrCreateChildFolder(rootFolder, '表單歸檔');
-    var yearFolder = getOrCreateChildFolder(archiveRoot, String(year));
-    var typeFolder = getOrCreateChildFolder(yearFolder, formTypeFolderName);
-    var formFolder = getOrCreateChildFolder(typeFolder, formId);
-    versionFolder = getOrCreateChildFolder(formFolder, 'v' + expectedVersion);
+    versionFolder = resolveFolderPathCached(rootFolder,
+      ['表單歸檔', String(year), formTypeFolderName, formId, 'v' + expectedVersion], true);
   } finally {
     if (folderLock) {
       try { folderLock.releaseLock(); } catch (e) {}
@@ -2177,4 +2174,89 @@ function handleListArchivedFormVersions(payload) {
   });
 
   return versionsList;
+}
+
+// ---------------------------------------------------------------------------
+// 效能快取（CacheService）：減少每次請求重複開啟試算表與逐層搜尋 Drive 資料夾
+// 快取僅存放 ID，命中後仍會實際開啟並驗證；任何失敗都退回原本的完整路徑。
+// ---------------------------------------------------------------------------
+
+var CACHE_TTL_SECONDS = 21600; // 6 小時（CacheService 上限）
+
+/** 取得 Script Cache；不可用時（例如本機測試）回傳 null */
+function getScriptCacheSafe() {
+  try {
+    if (typeof CacheService !== 'undefined' && CacheService.getScriptCache) {
+      return CacheService.getScriptCache();
+    }
+  } catch (e) {}
+  return null;
+}
+
+var schemaFingerprintMemo_ = null;
+
+/** 目前 Schema 的指紋：Schema 變更後快取自動失效 */
+function getSchemaFingerprint() {
+  if (schemaFingerprintMemo_) return schemaFingerprintMemo_;
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, JSON.stringify(SCHEMAS));
+  schemaFingerprintMemo_ = digest.map(function (b) {
+    return ('0' + (b & 0xff).toString(16)).slice(-2);
+  }).join('').slice(0, 16);
+  return schemaFingerprintMemo_;
+}
+
+function folderCacheKey_(rootFolderId, path) {
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, rootFolderId + '/' + path.join('/'));
+  return 'FOLDER_' + digest.map(function (b) {
+    return ('0' + (b & 0xff).toString(16)).slice(-2);
+  }).join('');
+}
+
+function openCachedFolder_(cache, key) {
+  var id = cache.get(key);
+  if (!id) return null;
+  try {
+    var folder = DriveApp.getFolderById(id);
+    if (folder && !folder.isTrashed()) return folder;
+  } catch (e) {}
+  cache.remove(key);
+  return null;
+}
+
+/**
+ * 由根資料夾依路徑取得子資料夾，並快取每一層的資料夾 ID。
+ * @param {GoogleAppsScript.Drive.Folder} rootFolder 根資料夾
+ * @param {Array<string>} path 子資料夾名稱路徑
+ * @param {boolean} create 不存在時是否建立
+ * @return {GoogleAppsScript.Drive.Folder|null}
+ */
+function resolveFolderPathCached(rootFolder, path, create) {
+  var cache = getScriptCacheSafe();
+  if (!cache) {
+    var plain = rootFolder;
+    for (var p = 0; p < path.length && plain; p++) {
+      plain = create ? getOrCreateChildFolder(plain, path[p]) : findChildFolderByName(plain, path[p]);
+    }
+    return plain || null;
+  }
+
+  var rootId = rootFolder.getId();
+  // 由最深的已快取層級開始往下走
+  var startDepth = 0;
+  var folder = rootFolder;
+  for (var depth = path.length; depth > 0; depth--) {
+    var cached = openCachedFolder_(cache, folderCacheKey_(rootId, path.slice(0, depth)));
+    if (cached) {
+      folder = cached;
+      startDepth = depth;
+      break;
+    }
+  }
+
+  for (var i = startDepth; i < path.length; i++) {
+    folder = create ? getOrCreateChildFolder(folder, path[i]) : findChildFolderByName(folder, path[i]);
+    if (!folder) return null;
+    try { cache.put(folderCacheKey_(rootId, path.slice(0, i + 1)), folder.getId(), CACHE_TTL_SECONDS); } catch (e) {}
+  }
+  return folder;
 }
