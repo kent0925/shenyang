@@ -1,6 +1,6 @@
 ﻿import React from 'react';
 import { DEFAULT_COMPANIES, SealApprovalData, SealApprovalType } from '../../models/sealApproval';
-import { AlertCircle, Calendar, CheckSquare, Info } from 'lucide-react';
+import { AlertCircle, Calendar, CheckSquare, Info, Square } from 'lucide-react';
 
 interface Props {
   data: SealApprovalData;
@@ -83,16 +83,17 @@ export const SealApprovalForm: React.FC<Props> = ({ data, onChange, errors }) =>
 
       {/* 申請類型（複選） */}
       <div>
-        <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+        <p id="seal-type-label" className="mb-1.5 text-sm font-semibold text-slate-700">
           申請類型（可複選） <span className="text-red-500">*</span>
-        </label>
-        <div className="flex flex-wrap gap-4">
+        </p>
+        <div role="group" aria-labelledby="seal-type-label" className="flex flex-wrap gap-2 sm:gap-3">
           {(['簽呈', '用印', '借印'] as SealApprovalType[]).map((t) => {
             const checked = data.types.includes(t);
             return (
               <button
                 key={t}
                 type="button"
+                aria-pressed={checked}
                 onClick={() => handleTypeToggle(t)}
                 className={`flex items-center gap-2 px-4 py-2 rounded-lg border text-sm font-medium transition-colors ${
                   checked
@@ -100,7 +101,7 @@ export const SealApprovalForm: React.FC<Props> = ({ data, onChange, errors }) =>
                     : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <CheckSquare className={`w-4 h-4 ${checked ? 'text-blue-600' : 'text-slate-400'}`} />
+                {checked ? <CheckSquare aria-hidden="true" className="h-4 w-4" /> : <Square aria-hidden="true" className="h-4 w-4" />}
                 <span>{t}</span>
               </button>
             );
@@ -132,10 +133,10 @@ export const SealApprovalForm: React.FC<Props> = ({ data, onChange, errors }) =>
       <div>
         <div className="flex items-center justify-between mb-1">
           <label className="block text-sm font-semibold text-slate-700">
-            說明（逐行輸入或按 Enter 換行）
+            說明
           </label>
           <span className={`text-xs ${isOverLimit ? 'text-amber-600 font-bold' : 'text-slate-500'}`}>
-            目前：{lineCount} 行（Excel 母版建議上限 17 行）
+            {lineCount} 行 · Excel 預留 17 行
           </span>
         </div>
         <textarea
@@ -150,9 +151,9 @@ export const SealApprovalForm: React.FC<Props> = ({ data, onChange, errors }) =>
           <div className="mt-2 p-3 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2 text-amber-800 text-xs">
             <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-600" />
             <div>
-              <p className="font-bold">說明行數超出 Excel 單頁預留範圍（17 行）警告：</p>
+              <p className="font-bold">說明超過 Excel 預留的 17 行</p>
               <p>
-                為嚴格維持 Excel 列印於單張 A4 簽核格式不跑版，超出第 17 行的文字將合併折行收納於最後一列。建議您將內容精簡在 17 行以內，或產出 PDF 進行多頁完整列印。
+                Excel 會將第 17 行起的文字合併到最後一格。直接下載 PDF 會輸出單頁 A4，請先在預覽確認文字大小。
               </p>
             </div>
           </div>

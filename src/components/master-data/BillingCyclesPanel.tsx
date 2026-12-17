@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Building2,
@@ -34,6 +34,8 @@ const defaultRuleForm: SaveBillingCycleRulePayload = {
   effectiveFrom: new Date().toISOString().slice(0, 10),
 };
 
+const reportAmountBasis = '金額取自系統表單的請款金額，並依付款狀態分組。';
+
 const readPayload = (payloadJson: string) => {
   try {
     return JSON.parse(payloadJson || '{}') as {
@@ -64,6 +66,8 @@ export const BillingCyclesPanel: React.FC<Props> = ({ focusSection = 'cycle' }) 
   const [selectedPeriodId, setSelectedPeriodId] = useState('');
 
   // 每月請款總表資料狀態
+  const monthlyRequest = useRef(0);
+  const annualRequest = useRef(0);
   const [monthlyReport, setMonthlyReport] = useState<BillingPeriodReport | null>(null);
   const [isLoadingMonthly, setIsLoadingMonthly] = useState(false);
 
@@ -193,17 +197,19 @@ export const BillingCyclesPanel: React.FC<Props> = ({ focusSection = 'cycle' }) 
       const targetPeriod = periods.find((p) => p.billingPeriodId === periodId);
       if (!targetPeriod) return;
 
+      const request = ++monthlyRequest.current;
       setIsLoadingMonthly(true);
       setErrorMessage('');
       try {
         const year = Number(targetPeriod.periodEnd.slice(0, 4));
         const res = await backendStorageService.getBillingPeriodReport(periodId, year);
-        setMonthlyReport(res);
+        if (request === monthlyRequest.current) setMonthlyReport(res);
       } catch (error: any) {
+        if (request !== monthlyRequest.current) return;
         setMonthlyReport(null);
         setErrorMessage(error?.safeMessage || error?.message || '載入每月請款總表失敗');
       } finally {
-        setIsLoadingMonthly(false);
+        if (request === monthlyRequest.current) setIsLoadingMonthly(false);
       }
     },
     [periods, selectedPeriodId]
@@ -224,7 +230,9 @@ export const BillingCyclesPanel: React.FC<Props> = ({ focusSection = 'cycle' }) 
       sMonth: number = startMonth,
       eMonth: number = endMonth
     ) => {
+      const request = ++annualRequest.current;
       if (mode === 'custom' && sMonth > eMonth) {
+        setIsLoadingAnnual(false);
         setErrorMessage('開始期別不得晚於結束期別。');
         return;
       }
@@ -233,12 +241,13 @@ export const BillingCyclesPanel: React.FC<Props> = ({ focusSection = 'cycle' }) 
       try {
         const options = mode === 'custom' ? { startMonth: sMonth, endMonth: eMonth } : undefined;
         const res = await backendStorageService.getAnnualBillingReport(year, options);
-        setAnnualReport(res);
+        if (request === annualRequest.current) setAnnualReport(res);
       } catch (error: any) {
+        if (request !== annualRequest.current) return;
         setAnnualReport(null);
         setErrorMessage(error?.safeMessage || error?.message || '載入年度請款總表失敗');
       } finally {
-        setIsLoadingAnnual(false);
+        if (request === annualRequest.current) setIsLoadingAnnual(false);
       }
     },
     [rangeMode, startMonth, endMonth]
@@ -439,52 +448,38 @@ export const BillingCyclesPanel: React.FC<Props> = ({ focusSection = 'cycle' }) 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
             <div className="flex items-center gap-2">
               <TableProperties className="w-5 h-5 text-blue-700" />
-              <h3 className="font-bold text-slate-900 text-base">請款總表中心</h3>
+              <h3 className="font-bold text-slate-900 text-base">請款總表</h3>
             </div>
-            <div className="flex items-center bg-slate-100 p-1 rounded-lg">
-              <button
-                type="button"
-                onClick={() => setSummarySubTab('monthly')}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${
-                  summarySubTab === 'monthly'
-                    ? 'bg-white text-blue-700 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                每月請款總表
-              </button>
-              <button
-                type="button"
-                onClick={() => setSummarySubTab('annual')}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${
-                  summarySubTab === 'annual'
-                    ? 'bg-white text-blue-700 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                年度請款總表
-              </button>
+            <div role="group" aria-label="請款報表" className="grid grid-cols-3 gap-0.5 rounded-lg bg-slate-100 p-1">
+              {([['master', '請款母表'], ['monthly', '每月報表'], ['annual', '年度報表']] as const).map(([view, label]) => (
+                <button key={view} type="button" aria-pressed={summarySubTab === view} onClick={() => setSummarySubTab(view)}
+                  className={'rounded-md px-2 py-2 text-xs font-semibold sm:px-3 ' + (summarySubTab === view ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900')}>
+                  {label}
+                </button>
+              ))}
             </div>
           </div>
 
           {/* 母表：每月及年度請款總表 */}
-          {summarySubTab === 'master' && <MasterClaimSheetView />}
+          {summarySubTab === 'master' && <>
+            <p className="text-sm text-slate-600">歷史請款母表可與系統請款紀錄比對。</p>
+            <MasterClaimSheetView />
+          </>}
 
           {/* 子分頁 A: 每月請款總表 */}
           {summarySubTab === 'monthly' && (
             <div className="space-y-4">
+              <p className="text-sm text-slate-600">資料來源為系統請款紀錄，依所選報表期別統計。</p>
               {/* 期別選擇列 */}
               <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center bg-slate-50 p-3 rounded-lg border border-slate-200">
                 <div className="flex items-center gap-2 flex-1">
                   <Calendar className="w-4 h-4 text-slate-500" />
-                  <label className="text-xs font-semibold text-slate-700 shrink-0">請款期別：</label>
+                  <label htmlFor="report-period" className="shrink-0 text-xs font-semibold text-slate-700">報表期別</label>
                   <select
+                    id="report-period"
                     value={selectedPeriodId}
-                    onChange={(e) => {
-                      setSelectedPeriodId(e.target.value);
-                      loadMonthlyReport(e.target.value);
-                    }}
-                    className="flex-1 rounded-md border border-slate-300 p-1.5 text-sm bg-white outline-none focus:ring-2 focus:ring-blue-500"
+                    onChange={(e) => setSelectedPeriodId(e.target.value)}
+                    className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white p-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500"
                   >
                     <option value="">-- 請選擇期別 --</option>
                     {periods.map((item) => (
@@ -505,14 +500,33 @@ export const BillingCyclesPanel: React.FC<Props> = ({ focusSection = 'cycle' }) 
                 </button>
               </div>
 
-              {isLoadingMonthly ? (
+              {selectedPeriodId && isLoadingMonthly ? (
                 <div className="py-12 text-center text-slate-400">
                   <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2 text-blue-600" />
                   <p className="text-sm">載入本期請款總表資料中...</p>
                 </div>
-              ) : monthlyReport ? (
+              ) : monthlyReport && monthlyReport.period.billingPeriodId === selectedPeriodId ? (
                 <div className="space-y-5">
+                  {/* 期別時程提示 */}
+                  <div className="flex flex-wrap items-center justify-between text-xs text-slate-500 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                    <div>
+                      <span>報表期別與區間：</span>
+                      <b className="text-slate-700 font-mono">
+                        {monthlyReport.period.periodName} · {monthlyReport.period.periodStart} ～ {monthlyReport.period.periodEnd}
+                      </b>
+                    </div>
+                    <div>
+                      <span>送件截止：</span>
+                      <b className="text-slate-700 font-mono">{monthlyReport.period.submissionDate}</b>
+                    </div>
+                    <div>
+                      <span>預定付款日：</span>
+                      <b className="text-slate-700 font-mono">{monthlyReport.period.expectedPaymentDate}</b>
+                    </div>
+                  </div>
+
                   {/* 期別資訊與金額統計卡片 */}
+                  <p className="text-xs text-slate-600">{reportAmountBasis}</p>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     <div className="bg-blue-50/60 border border-blue-100 rounded-xl p-3.5">
                       <span className="text-xs text-blue-700 font-medium">本期請款總額</span>
@@ -527,34 +541,16 @@ export const BillingCyclesPanel: React.FC<Props> = ({ focusSection = 'cycle' }) 
                       </p>
                     </div>
                     <div className="bg-emerald-50/60 border border-emerald-100 rounded-xl p-3.5">
-                      <span className="text-xs text-emerald-700 font-medium">已付款總額</span>
+                      <span className="text-xs text-emerald-700 font-medium">已付款案件請款額</span>
                       <p className="font-bold text-lg text-emerald-900 mt-1 font-mono">
                         NT$ {formatCurrency(monthlyReport.paidAmount || 0)}
                       </p>
                     </div>
                     <div className="bg-amber-50/60 border border-amber-100 rounded-xl p-3.5">
-                      <span className="text-xs text-amber-700 font-medium">待付款／未付金額</span>
+                      <span className="text-xs text-amber-700 font-medium">待付款案件請款額</span>
                       <p className="font-bold text-lg text-amber-900 mt-1 font-mono">
                         NT$ {formatCurrency(monthlyReport.unpaidAmount || 0)}
                       </p>
-                    </div>
-                  </div>
-
-                  {/* 期別時程提示 */}
-                  <div className="flex flex-wrap items-center justify-between text-xs text-slate-500 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-                    <div>
-                      <span>週期區間：</span>
-                      <b className="text-slate-700 font-mono">
-                        {monthlyReport.period.periodStart} ～ {monthlyReport.period.periodEnd}
-                      </b>
-                    </div>
-                    <div>
-                      <span>送件截止：</span>
-                      <b className="text-slate-700 font-mono">{monthlyReport.period.submissionDate}</b>
-                    </div>
-                    <div>
-                      <span>預定付款日：</span>
-                      <b className="text-slate-700 font-mono">{monthlyReport.period.expectedPaymentDate}</b>
                     </div>
                   </div>
 
@@ -737,6 +733,7 @@ export const BillingCyclesPanel: React.FC<Props> = ({ focusSection = 'cycle' }) 
           {/* 子分頁 B: 年度請款總表 */}
           {summarySubTab === 'annual' && (
             <div className="space-y-5">
+              <p className="text-sm text-slate-600">資料來源為系統請款紀錄，依所選年度與月份區間統計。</p>
               {/* 年度與統計範圍選擇列 */}
               <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -747,11 +744,7 @@ export const BillingCyclesPanel: React.FC<Props> = ({ focusSection = 'cycle' }) 
                       <label className="text-xs font-semibold text-slate-700 shrink-0">年度：</label>
                       <select
                         value={selectedYear}
-                        onChange={(e) => {
-                          const y = Number(e.target.value);
-                          setSelectedYear(y);
-                          loadAnnualReport(y, rangeMode, startMonth, endMonth);
-                        }}
+                        onChange={(e) => setSelectedYear(Number(e.target.value))}
                         className="rounded-md border border-slate-300 p-1.5 text-sm bg-white font-medium outline-none focus:ring-2 focus:ring-blue-500"
                       >
                         {availableYears.map((year) => (
@@ -773,7 +766,6 @@ export const BillingCyclesPanel: React.FC<Props> = ({ focusSection = 'cycle' }) 
                           onChange={() => {
                             setRangeMode('all');
                             setErrorMessage('');
-                            loadAnnualReport(selectedYear, 'all');
                           }}
                           className="text-blue-600 focus:ring-blue-500"
                         />
@@ -872,6 +864,9 @@ export const BillingCyclesPanel: React.FC<Props> = ({ focusSection = 'cycle' }) 
                 </div>
               ) : annualReport ? (
                 <div className="space-y-6">
+                  <p className="text-xs leading-relaxed text-slate-600">
+                    統計期間為 {annualReport.year} 年第 {annualReport.startMonth ?? 1} 至 {annualReport.endMonth ?? 12} 月請款期別。{reportAmountBasis}
+                  </p>
                   {/* 年度關鍵指標卡片 */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     <div className="bg-blue-50/60 border border-blue-100 rounded-xl p-3.5">
@@ -893,13 +888,13 @@ export const BillingCyclesPanel: React.FC<Props> = ({ focusSection = 'cycle' }) 
                       </p>
                     </div>
                     <div className="bg-emerald-50/60 border border-emerald-100 rounded-xl p-3.5">
-                      <span className="text-xs text-emerald-700 font-medium">已付款總額</span>
+                      <span className="text-xs text-emerald-700 font-medium">已付款案件請款額</span>
                       <p className="font-bold text-xl text-emerald-900 mt-1 font-mono">
                         NT$ {formatCurrency(annualReport.paidAmount || 0)}
                       </p>
                     </div>
                     <div className="bg-amber-50/60 border border-amber-100 rounded-xl p-3.5">
-                      <span className="text-xs text-amber-700 font-medium">待付款／未付金額</span>
+                      <span className="text-xs text-amber-700 font-medium">待付款案件請款額</span>
                       <p className="font-bold text-xl text-amber-900 mt-1 font-mono">
                         NT$ {formatCurrency(annualReport.unpaidAmount || 0)}
                       </p>

@@ -1,5 +1,6 @@
 import { SealApprovalData } from '../models/sealApproval';
 import { PaymentRequestData } from '../models/paymentRequest';
+import type { FormRecord } from '../models/backend';
 import { backendStorageService } from './backendStorage';
 import { serializeSealApproval, serializePaymentRequest } from './formAdapters';
 import { syncVendorMasterAfterPaymentSave } from './vendorSync';
@@ -7,6 +8,7 @@ import { syncVendorMasterAfterPaymentSave } from './vendorSync';
 export interface StorageService {
   saveSealApproval(data: SealApprovalData, formId?: string, expectedVersion?: number): Promise<{ success: boolean; id?: string; version?: number }>;
   savePaymentRequest(data: PaymentRequestData, formId?: string, expectedVersion?: number): Promise<{ success: boolean; id?: string; version?: number }>;
+  saveHistoricalPaymentRequest(data: PaymentRequestData): Promise<FormRecord>;
 }
 
 /**
@@ -28,6 +30,10 @@ export class BackendStorageAdapterService implements StorageService {
       console.warn('[VendorSync] 後續更新廠商主檔發生非預期錯誤:', err);
     });
     return { success: true, id: record.formId, version: record.version };
+  }
+
+  saveHistoricalPaymentRequest(data: PaymentRequestData): Promise<FormRecord> {
+    return backendStorageService.saveForm({ ...serializePaymentRequest(data), historicalPayment: true });
   }
 }
 

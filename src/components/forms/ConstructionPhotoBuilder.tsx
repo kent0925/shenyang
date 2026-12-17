@@ -20,7 +20,13 @@ export function ConstructionPhotoBuilder({ projectName, date, onAdd, onClose }: 
   const [preview, setPreview] = useState<ConstructionPreview | null>(null);
   const dragId = useRef<string | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => { closeRef.current?.focus(); }, []);
+  const previewHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    const trigger = document.activeElement;
+    closeRef.current?.focus();
+    return () => { if (trigger instanceof HTMLElement) trigger.focus(); };
+  }, []);
+  useEffect(() => { if (preview) previewHeading.current?.focus(); }, [preview]);
   const change = (next: ProcessedPhoto[]) => { setPhotos(next); setPreview(null); };
   const run = async (action: () => Promise<void>) => {
     setBusy(true); setError(''); try { await action(); } catch (e) { setError(e instanceof Error ? e.message : '照片處理失敗。'); } finally { setBusy(false); }
@@ -29,7 +35,7 @@ export function ConstructionPhotoBuilder({ projectName, date, onAdd, onClose }: 
     <div className="mx-auto max-w-4xl rounded-2xl bg-white p-4 sm:p-6 space-y-4">
       <div className="flex justify-between items-center"><h2 className="text-lg font-bold">施工照片紀錄</h2>
         <button ref={closeRef} type="button" className={button} disabled={busy} onClick={onClose}>關閉</button></div>
-      <p className="text-sm text-slate-500">最多 30 張。照片會在此裝置轉為壓縮 JPEG，存檔後才上傳。</p>
+      <p className="text-sm text-slate-500">先匯入照片（最多 30 張），調整順序與說明後預覽 PDF，再加入附件。</p>
       <fieldset disabled={busy} className="space-y-4">
         <div className="grid sm:grid-cols-2 gap-3">
           <label className="text-sm">工程／專案名稱<input className="block w-full border rounded-lg p-2" maxLength={100} value={fields.projectName} onChange={e => { setFields({ ...fields, projectName: e.target.value }); setPreview(null); }} /></label>
@@ -61,14 +67,16 @@ export function ConstructionPhotoBuilder({ projectName, date, onAdd, onClose }: 
             <button type="button" className={button} onClick={() => change(photos.filter(p => p.id !== photo.id))}>移除</button>
           </div>
         </div>)}</div>
-        <button type="button" className={button} disabled={!photos.length} onClick={() => void run(async () => setPreview(await buildConstructionAttachment(fields, photos)))}>預覽</button>
+        <button type="button" className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" disabled={!photos.length} onClick={() => void run(async () => setPreview(await buildConstructionAttachment(fields, photos)))}>預覽</button>
       </fieldset>
       {busy && <p role="status">正在處理照片，請稍候…</p>}
       {error && <p role="alert" className="text-red-700">{error}</p>}
       {preview && <div className="space-y-3 border-t pt-4">
-        <h3 className="font-semibold">最終 PDF 排版 · {preview.pages.length} 頁</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 ref={previewHeading} tabIndex={-1} className="font-semibold">PDF 預覽 · {preview.pages.length} 頁</h3>
+          <button type="button" disabled={busy} className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" onClick={() => onAdd(preview.attachment)}>加入附件</button>
+        </div>
         {preview.pages.map((page, i) => <BlobImage key={i} blob={page} alt={`PDF 第 ${i + 1} 頁`} className="w-full border shadow-sm" />)}
-        <button type="button" disabled={busy} className="bg-blue-700 text-white px-5 py-2 rounded-lg" onClick={() => onAdd(preview.attachment)}>加入附件</button>
       </div>}
     </div>
   </div>;

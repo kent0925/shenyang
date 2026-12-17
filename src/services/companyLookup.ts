@@ -8,6 +8,14 @@ export interface VendorLookupResult {
   companyName?: string;
 }
 
+/** 還原舊試算表被轉成數字後遺失的統編前導零。 */
+export function restoreStoredTaxId(value: unknown): string {
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
+  const taxId = String(value).trim();
+  const digits = taxId.match(/^'?(\d{1,8})$/);
+  return digits ? digits[1].padStart(8, '0') : taxId;
+}
+
 /**
  * 驗證統一編號邏輯
  * 依據財政部規範：

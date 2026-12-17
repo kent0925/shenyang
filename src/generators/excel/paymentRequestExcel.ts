@@ -1,20 +1,24 @@
 import JSZip from 'jszip';
 import { PaymentRequestData } from '../../models/paymentRequest';
 import { parseDateParts } from '../../utils/date';
-import { formatPaymentBankAccount, calculatePayableAmount } from '../../utils/format';
+import { formatPaymentBankAccount, calculatePaymentAmounts, parsePaymentAmount } from '../../utils/format';
+import { allocationDetailLines, combinePaymentAllocations, type PaymentPrevious } from '../../services/paymentAllocations';
 import { clearCellRange, updateSheetCell, updateSheetCellFormula } from './ooxmlHelper';
 
 /**
  * 產生請款單 XLSX 檔案
  * 核心保證：
- * 1. 嚴格保留原始公式（如 T13: =H13-I13-L13-N13, T15 等），禁止覆寫任何公式儲存格
+ * 1. 保留本期實付公式，並以截至本期的各欄合計計算累計實付
  * 2. 說明 G22:G37 全區先清除再填入，避免舊資料殘留
  * 3. 同步設定 VML 與 OpenXML ctrlProps 表單控制項之核取方塊狀態（保證 Excel 開啟 100% 打勾）
  * 4. 遠期支票年月日寫入 N21(年), P21(月), R21(日)，保留 O21(年), Q21(月), S21(日) 之文字標籤
  * 5. 合約總額 (I10) 設為千分位格式
  * 6. 預算管理 (I17, I18, M17) 公式與數值動態做動連動
  */
-export async function generatePaymentRequestExcel(data: PaymentRequestData): Promise<Blob> {
+export async function generatePaymentRequestExcel(rawData: PaymentRequestData, previousAmounts?: PaymentPrevious): Promise<Blob> {
+  // 合併多分案：主表金額填合計，請款說明最上方寫入分案明細。
+  const data = combinePaymentAllocations(rawData);
+  const detailLines = allocationDetailLines(rawData, previousAmounts);
   const response = await fetch('/templates/請款單.xlsx');
   if (!response.ok) {
     throw new Error('無法載入請款單母版檔案');
@@ -71,7 +75,7 @@ export async function generatePaymentRequestExcel(data: PaymentRequestData): Pro
   sheet1Xml = updateSheetCell(sheet1Xml, 'E10', data.expenseNature);
 
   // 合約/訂購單總額 (I10) -> 設為 style 92（千分位）
-  const parsedContractTotal = data.contractTotal ? parseFloat(data.contractTotal.replace(/,/g, '')) : null;
+  const parsedContractTotal = parsePaymentAmount(data.contractTotal);
   sheet1Xml = updateSheetCell(sheet1Xml, 'I10', parsedContractTotal, 'number', '92');
 
   // 付款到期日 (N10, Q10, T10) -> 民國年
@@ -88,26 +92,19 @@ export async function generatePaymentRequestExcel(data: PaymentRequestData): Pro
 
   // 付款明細（本期）
   // H13: (1) 請款/驗收/預付額
-  const parsedCurrentAmount = data.currentAmount ? parseFloat(data.currentAmount.replace(/,/g, '')) : null;
+  const parsedCurrentAmount = parsePaymentAmount(data.currentAmount);
   sheet1Xml = updateSheetCell(sheet1Xml, 'H13', parsedCurrentAmount, 'number');
   // I13: (2) 保留金額
-  const parsedRetentionAmount = data.retentionAmount ? parseFloat(data.retentionAmount.replace(/,/g, '')) : null;
+  const parsedRetentionAmount = parsePaymentAmount(data.retentionAmount);
   sheet1Xml = updateSheetCell(sheet1Xml, 'I13', parsedRetentionAmount, 'number');
   // L13: (3) 預付款沖銷
-  const parsedAdvanceDeduction = data.advanceDeduction ? parseFloat(data.advanceDeduction.replace(/,/g, '')) : null;
+  const parsedAdvanceDeduction = parsePaymentAmount(data.advanceDeduction);
   sheet1Xml = updateSheetCell(sheet1Xml, 'L13', parsedAdvanceDeduction, 'number');
   // N13: (4) 罰扣（折讓金額）
-  const parsedPenaltyDiscount = data.penaltyDiscount ? parseFloat(data.penaltyDiscount.replace(/,/g, '')) : null;
+  const parsedPenaltyDiscount = parsePaymentAmount(data.penaltyDiscount);
   sheet1Xml = updateSheetCell(sheet1Xml, 'N13', parsedPenaltyDiscount, 'number');
-  // 注意：T13 是原生公式 =H13-I13-L13-N13，T15 同樣為公式，updateSheetCell 含有公式防禦會主動保留！
-
-  // 計算實付金額
-  const payable = calculatePayableAmount(
-    data.currentAmount,
-    data.retentionAmount,
-    data.advanceDeduction,
-    data.penaltyDiscount
-  );
+  const { payable } = calculatePaymentAmounts(data);
+  const cumulative = calculatePaymentAmounts(data, previousAmounts);
 
   // G11: 期次填寫格（G11:G12 合併）
   if (data.installment) {
@@ -117,13 +114,23 @@ export async function generatePaymentRequestExcel(data: PaymentRequestData): Pro
   // T13: (5) 實付金額原生公式為 =H13-I13-L13-N13，填入快取值與千分位樣式 92
   sheet1Xml = updateSheetCellFormula(sheet1Xml, 'T13', '=H13-I13-L13-N13', payable, '92');
 
-  // 預算管理（嚴格對照母版，絕不覆寫 I17/M17 原生文字）：
-  // H17: 合約金額/預算金額數值格 -> 公式 =I10，快取值 parsedContractTotal，千分位樣式 92
+  // 累計欄仍會隨 Excel 中的本期明細變動。
+  const cumulativeCells = [
+    ['H15', 'H13', previousAmounts?.claim, cumulative.claim],
+    ['I15', 'I13', previousAmounts?.retention, cumulative.retention],
+    ['L15', 'L13', previousAmounts?.advance, cumulative.advance],
+    ['N15', 'N13', previousAmounts?.penalty, cumulative.penalty],
+  ] as const;
+  for (const [cell, currentCell, previous, cachedValue] of cumulativeCells) {
+    const formula = previous ? 'SUM(' + currentCell + ',' + previous + ')' : currentCell;
+    sheet1Xml = updateSheetCellFormula(sheet1Xml, cell, formula, cachedValue);
+  }
+  sheet1Xml = updateSheetCellFormula(sheet1Xml, 'T15', '=H15-I15-L15-N15', cumulative.payable);
+
+  // 預算餘額以截至本期的實付金額計算。
   sheet1Xml = updateSheetCellFormula(sheet1Xml, 'H17', '=I10', parsedContractTotal, '92');
-  // H18: 累計實支金額數值格 -> 公式 =T13，快取值 payable，千分位樣式 92
-  sheet1Xml = updateSheetCellFormula(sheet1Xml, 'H18', '=T13', payable, '92');
-  // J17: 餘額或超支數值格（J17:L18 合併） -> 公式 =H17-H18，快取值 (parsedContractTotal - payable)，千分位樣式 92
-  const remainingBudget = (parsedContractTotal !== null ? parsedContractTotal : 0) - payable;
+  sheet1Xml = updateSheetCellFormula(sheet1Xml, 'H18', '=T15', cumulative.payable, '92');
+  const remainingBudget = (parsedContractTotal ?? 0) - cumulative.payable;
   sheet1Xml = updateSheetCellFormula(sheet1Xml, 'J17', '=H17-H18', remainingBudget, '92');
 
   // 遠期支票兌現條件呈現（Row 21：J21:M21, N21, O21, P21, Q21, R21, S21, T21:X21）
@@ -192,7 +199,7 @@ export async function generatePaymentRequestExcel(data: PaymentRequestData): Pro
   sheet1Xml = clearCellRange(sheet1Xml, 'G', 22, 37);
 
   // 依行寫入請款說明（最多 16 列 G22..G37）
-  const descLines = data.description.split('\n');
+  const descLines = [...detailLines, ...(data.description ? data.description.split('\n') : [])];
   const maxRows = 16;
   for (let i = 0; i < Math.min(descLines.length, maxRows); i++) {
     const rowNum = 22 + i;

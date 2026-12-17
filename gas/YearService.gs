@@ -57,9 +57,10 @@ function findYearRecordInMaster(masterSs, year) {
  * 取得特定年度的 Spreadsheet 物件
  * 透過主檔「年度設定」工作表動態定位，禁止寫死年度 Spreadsheet ID
  * @param {number|string} year 西元年度
+ * @param {boolean} [throwOnOpenFailure] 已登記的資料庫開啟失敗時回報錯誤
  * @return {GoogleAppsScript.Spreadsheet.Spreadsheet|null}
  */
-function getYearDatabase(year) {
+function getYearDatabase(year, throwOnOpenFailure) {
   var masterSs = openMasterDatabaseFast();
   var record = findYearRecordInMaster(masterSs, year);
   if (!record || !record.spreadsheetId) {
@@ -71,6 +72,9 @@ function getYearDatabase(year) {
     return ss;
   } catch (e) {
     Logger.log('無法開啟年度 ' + year + ' 之 Spreadsheet (' + record.spreadsheetId + '): ' + e.message);
+    if (throwOnOpenFailure) {
+      throw createApiError('YEAR_DATABASE_UNAVAILABLE', '暫時無法讀取 ' + year + ' 年度資料庫，請稍後再試。');
+    }
     return null;
   }
 }

@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "typecheck:api": "tsc -p tsconfig.api.json",
+    "test:form-bugfixes": "node scripts/test-form-bugfixes.js && node gas/test/test-form-storage-year.js",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

@@ -11,12 +11,14 @@
  * 7. 嚴格不顯示 raw payloadJson，絕不輸出機敏資訊。
  */
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { backendStorageService } from '../../services/backendStorage';
 import { ArchivedAttachments } from './AttachmentSection';
 import { BackendApiError } from '../../services/backendClient';
+import { getFormRecordTitle } from '../../services/formAdapters';
 import type { FormRecord, FormType, ArchivedVersionItem } from '../../models/backend';
 import { base64ToBlob, downloadBlob, printBlobPdf } from '../../utils/fileBlob';
+import { getDatabaseYearOptions } from '../../utils/date';
 import {
   FileText,
   Search,
@@ -29,7 +31,6 @@ import {
   Filter,
   Stamp,
   Receipt,
-  Building2,
   FileSpreadsheet,
   Printer,
   History,
@@ -41,7 +42,6 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import {
-  DEFAULT_FILTER_STATE,
   RecordFilterState,
   isFormArchived,
   getAvailableCompanies,
@@ -54,10 +54,22 @@ import {
   paginateFormRecords,
 } from '../../utils/formRecordsFilter';
 
-interface Props {
-  onOpenSealForm: (record: FormRecord) => void;
-  onOpenPaymentForm: (record: FormRecord) => void;
+export interface FormRecordsViewState {
+  selectedYear: number;
+  selectedType: FormType | 'all';
+  filterState: RecordFilterState;
+  showAdvancedFilters: boolean;
+  highlightedFormId?: string;
 }
+
+interface Props {
+  onOpenForm: (record: FormRecord, year: number) => boolean;
+  databaseYears: number[];
+  viewState: FormRecordsViewState;
+  setViewState: React.Dispatch<React.SetStateAction<FormRecordsViewState>>;
+}
+
+const NO_FORMS: FormRecord[] = [];
 
 /**
  * 格式化千分位金額
@@ -85,24 +97,35 @@ function formatDateTime(dtStr?: string): string {
   return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
 }
 
-export const FormRecordsPanel: React.FC<Props> = ({
-  onOpenSealForm,
-  onOpenPaymentForm,
-}) => {
-  const [forms, setForms] = useState<FormRecord[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+function readApplicationDate(record: FormRecord): string {
+  try {
+    const snapshot = typeof record.payloadJson === 'string' ? JSON.parse(record.payloadJson) : record.payloadJson;
+    const date = snapshot?.applyDate;
+    return typeof date === 'string' && /^\d{4}-\d{2}-\d{2}(?:$|T)/.test(date) ? date.slice(0, 10) : '—';
+  } catch {
+    return '—';
+  }
+}
+
+export const FormRecordsPanel: React.FC<Props> = ({ onOpenForm, databaseYears, viewState, setViewState }) => {
+  const { selectedYear, selectedType, filterState, showAdvancedFilters, highlightedFormId } = viewState;
+  const [listRevision, setListRevision] = useState(0);
+  const [listResult, setListResult] = useState<{
+    year: number;
+    type: FormRecordsViewState['selectedType'];
+    revision: number;
+    outcome: { forms: FormRecord[] } | { error: string };
+  }>();
+  const result = listResult?.year === selectedYear && listResult.type === selectedType && listResult.revision === listRevision
+    ? listResult.outcome : undefined;
+  const isLoading = !result;
+  const forms = result && 'forms' in result ? result.forms : NO_FORMS;
+  const listError = result && 'error' in result ? result.error : null;
   const [isOpeningId, setIsOpeningId] = useState<string | null>(null);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
-
-  // 伺服器端載入參數（年度、表單類型）
-  const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
-  const [selectedType, setSelectedType] = useState<string>('all');
-
-  // 客戶端篩選、排序與分頁狀態
-  const [filterState, setFilterState] = useState<RecordFilterState>(DEFAULT_FILTER_STATE);
-
-  // 是否展開進階篩選面板
-  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+  const openRequest = useRef(0);
+  const highlightedRow = useRef<HTMLTableRowElement>(null);
+  const highlightedCard = useRef<HTMLDivElement>(null);
 
   // 版本歷史 Modal 狀態
   const [versionModalRecord, setVersionModalRecord] = useState<FormRecord | null>(null);
@@ -113,36 +136,38 @@ export const FormRecordsPanel: React.FC<Props> = ({
   // 訊息
   const [apiError, setApiError] = useState<string | null>(null);
 
-  // 載入表單列表
-  const loadForms = useCallback(async (year: number, formTypeFilter: string) => {
-    setIsLoading(true);
-    setApiError(null);
-    try {
-      const payload: { year: number; formType?: FormType } = { year };
-      if (formTypeFilter && formTypeFilter !== 'all') {
-        payload.formType = formTypeFilter as FormType;
-      }
-      const list = await backendStorageService.listForms(payload);
-      setForms(list);
-    } catch (err: any) {
-      if (err instanceof BackendApiError) {
-        setApiError(err.safeMessage);
-      } else {
-        setApiError('載入表單紀錄清單失敗，請稍後再試。');
-      }
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  // 當年度或表單類型切換時重新載入後端資料
   useEffect(() => {
-    loadForms(selectedYear, selectedType);
-  }, [loadForms, selectedYear, selectedType]);
+    let current = true;
+    const query = { year: selectedYear, type: selectedType, revision: listRevision };
+    backendStorageService.listForms({ year: selectedYear, formType: selectedType === 'all' ? undefined : selectedType })
+      .then(list => {
+        if (current) setListResult({ ...query, outcome: { forms: list } });
+      })
+      .catch(error => {
+        const message = error instanceof BackendApiError ? error.safeMessage : '載入表單紀錄清單失敗，請稍後再試。';
+        if (current) setListResult({ ...query, outcome: { error: message } });
+      });
+    return () => { current = false; };
+  }, [selectedYear, selectedType, listRevision]);
+
+  useEffect(() => () => { openRequest.current += 1; }, []);
+
+  const changeListScope = (change: Partial<Pick<FormRecordsViewState, 'selectedYear' | 'selectedType'>>) => {
+    openRequest.current += 1;
+    setIsOpeningId(null);
+    setApiError(null);
+    setListRevision(current => current + 1);
+    setViewState(previous => ({ ...previous, ...change, highlightedFormId: undefined, filterState: { ...previous.filterState, page: 1 } }));
+  };
+
+  const refreshList = () => {
+    setApiError(null);
+    setListRevision(current => current + 1);
+  };
 
   // 篩選變更處理（自動處理級聯清理與分頁重置）
   const handleFilterUpdate = (change: Partial<RecordFilterState>) => {
-    setFilterState((prev) => resolveCascadeFilter(forms, prev, change));
+    setViewState(previous => ({ ...previous, highlightedFormId: undefined, filterState: resolveCascadeFilter(forms, previous.filterState, change) }));
   };
 
   // 可選下拉選項計算（去重生成）
@@ -160,10 +185,30 @@ export const FormRecordsPanel: React.FC<Props> = ({
   // 篩選、排序與分頁流水線
   const filteredList = useMemo(() => filterFormRecords(forms, filterState), [forms, filterState]);
   const sortedList = useMemo(() => sortFormRecords(filteredList, filterState.sortOption), [filteredList, filterState.sortOption]);
+  const highlightedIndex = highlightedFormId ? sortedList.findIndex(record => record.formId === highlightedFormId) : -1;
+  const requestedPage = highlightedIndex >= 0
+    ? Math.floor(highlightedIndex / filterState.pageSize) + 1
+    : filterState.page;
   const { paginatedRecords, totalCount, totalPages, currentPage } = useMemo(
-    () => paginateFormRecords(sortedList, filterState.page, filterState.pageSize),
-    [sortedList, filterState.page, filterState.pageSize]
+    () => paginateFormRecords(sortedList, requestedPage, filterState.pageSize),
+    [sortedList, requestedPage, filterState.pageSize]
   );
+
+  const recordDisplay = useMemo(
+    () => new Map(paginatedRecords.map(record => [record.formId, {
+      title: getFormRecordTitle(record),
+      applicationDate: readApplicationDate(record),
+    }])),
+    [paginatedRecords],
+  );
+
+  useEffect(() => {
+    if (highlightedIndex < 0) return;
+    const target = [highlightedRow.current, highlightedCard.current].find(element => element?.getClientRects().length);
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'center' });
+  }, [highlightedIndex, highlightedFormId, isLoading]);
 
   // 檢查是否有已設定的進階篩選條件
   const hasActiveAdvancedFilters = Boolean(
@@ -174,9 +219,18 @@ export const FormRecordsPanel: React.FC<Props> = ({
     filterState.selectedArchiveStatus !== 'all'
   );
 
+  const filterDetails = [
+    filterState.selectedCompany,
+    availableProjects.find(project => project.projectId === filterState.selectedProjectId)?.projectName,
+    availableSubProjects.find(subProject => subProject.subProjectId === filterState.selectedSubProjectId)?.subProjectName,
+    availableVendors.find(vendor => vendor.vendorId === filterState.selectedVendorId)?.vendorName,
+    filterState.selectedArchiveStatus === 'archived' ? '已歸檔' : filterState.selectedArchiveStatus === 'not_archived' ? '尚未歸檔' : undefined,
+  ].filter(Boolean);
+
   // 開啟表單
   const handleOpenRecord = async (record: FormRecord) => {
     if (isOpeningId) return;
+    const request = ++openRequest.current;
     setIsOpeningId(record.formId);
     setApiError(null);
 
@@ -185,22 +239,21 @@ export const FormRecordsPanel: React.FC<Props> = ({
         formId: record.formId,
         year: selectedYear,
       });
+      if (request !== openRequest.current) return;
 
-      if (fullRecord.formType === 'seal_approval') {
-        onOpenSealForm(fullRecord);
-      } else if (fullRecord.formType === 'payment_request') {
-        onOpenPaymentForm(fullRecord);
-      } else {
+      if (fullRecord.formType !== 'seal_approval' && fullRecord.formType !== 'payment_request') {
         throw new Error(`未知的表單類型: ${fullRecord.formType}`);
       }
+      onOpenForm(fullRecord, selectedYear);
     } catch (err: any) {
+      if (request !== openRequest.current) return;
       if (err instanceof BackendApiError) {
         setApiError(err.safeMessage);
       } else {
         setApiError(`開啟表單失敗：${err.message || '資料格式錯誤'}`);
       }
     } finally {
-      setIsOpeningId(null);
+      if (request === openRequest.current) setIsOpeningId(null);
     }
   };
 
@@ -286,15 +339,7 @@ export const FormRecordsPanel: React.FC<Props> = ({
     setVersionModalError(null);
   };
 
-  // 可選年度清單
-  const yearOptions = useMemo(() => {
-    const current = new Date().getFullYear();
-    const list: number[] = [];
-    for (let y = current + 1; y >= current - 3; y--) {
-      list.push(y);
-    }
-    return list;
-  }, []);
+  const yearOptions = getDatabaseYearOptions(databaseYears, selectedYear);
 
   return (
     <div className="space-y-4">
@@ -308,7 +353,8 @@ export const FormRecordsPanel: React.FC<Props> = ({
               type="text"
               value={filterState.searchQuery}
               onChange={(e) => handleFilterUpdate({ searchQuery: e.target.value })}
-              placeholder="搜尋編號、公司、專案、分案、廠商..."
+              aria-label="搜尋表單紀錄"
+              placeholder="搜尋編號、公司、專案、分案、廠商"
               className="w-full pl-9 pr-8 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
             />
             {filterState.searchQuery && (
@@ -328,11 +374,12 @@ export const FormRecordsPanel: React.FC<Props> = ({
             <div className="flex-1 sm:flex-initial flex items-center justify-between sm:justify-start gap-1.5 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm">
               <div className="flex items-center gap-1.5">
                 <Calendar className="w-4 h-4 text-slate-500 flex-shrink-0" />
-                <label className="text-xs font-semibold text-slate-600">年度：</label>
+                <label htmlFor="record-year" className="text-xs font-semibold text-slate-600">年度</label>
               </div>
               <select
+                id="record-year"
                 value={selectedYear}
-                onChange={(e) => setSelectedYear(Number(e.target.value))}
+                onChange={(e) => changeListScope({ selectedYear: Number(e.target.value) })}
                 className="bg-transparent text-sm font-medium text-slate-800 outline-none cursor-pointer"
               >
                 {yearOptions.map((y) => (
@@ -347,11 +394,12 @@ export const FormRecordsPanel: React.FC<Props> = ({
             <div className="flex-1 sm:flex-initial flex items-center justify-between sm:justify-start gap-1.5 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm">
               <div className="flex items-center gap-1.5">
                 <Filter className="w-4 h-4 text-slate-500 flex-shrink-0" />
-                <label className="text-xs font-semibold text-slate-600">類型：</label>
+                <label htmlFor="record-type" className="text-xs font-semibold text-slate-600">類型</label>
               </div>
               <select
+                id="record-type"
                 value={selectedType}
-                onChange={(e) => setSelectedType(e.target.value)}
+                onChange={(e) => changeListScope({ selectedType: e.target.value as FormRecordsViewState['selectedType'] })}
                 className="bg-transparent text-sm font-medium text-slate-800 outline-none cursor-pointer"
               >
                 <option value="all">全部類型</option>
@@ -364,9 +412,10 @@ export const FormRecordsPanel: React.FC<Props> = ({
             <div className="flex-1 sm:flex-initial flex items-center justify-between sm:justify-start gap-1.5 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm">
               <div className="flex items-center gap-1.5">
                 <ArrowUpDown className="w-4 h-4 text-slate-500 flex-shrink-0" />
-                <label className="text-xs font-semibold text-slate-600">排序：</label>
+                <label htmlFor="record-sort" className="text-xs font-semibold text-slate-600">排序</label>
               </div>
               <select
+                id="record-sort"
                 value={filterState.sortOption}
                 onChange={(e) => handleFilterUpdate({ sortOption: e.target.value as any })}
                 className="bg-transparent text-sm font-medium text-slate-800 outline-none cursor-pointer"
@@ -383,16 +432,17 @@ export const FormRecordsPanel: React.FC<Props> = ({
             {/* 進階篩選切換按鈕 */}
             <button
               type="button"
-              onClick={() => setShowAdvancedFilters((prev) => !prev)}
+              onClick={() => setViewState(previous => ({ ...previous, showAdvancedFilters: !previous.showAdvancedFilters }))}
               className={`p-2 border rounded-lg transition flex items-center gap-1.5 text-sm flex-shrink-0 ${
                 hasActiveAdvancedFilters || showAdvancedFilters
                   ? 'bg-blue-50 border-blue-300 text-blue-700'
                   : 'border-slate-300 text-slate-600 hover:bg-slate-50'
               }`}
+              aria-expanded={showAdvancedFilters}
               title="進階篩選條件"
             >
               <SlidersHorizontal className="w-4 h-4" />
-              <span className="hidden sm:inline text-xs font-semibold">
+              <span className="text-xs font-semibold">
                 進階篩選
                 {hasActiveAdvancedFilters && (
                   <span className="ml-1 w-2 h-2 inline-block rounded-full bg-blue-600" />
@@ -403,7 +453,7 @@ export const FormRecordsPanel: React.FC<Props> = ({
             {/* 重新載入按鈕 */}
             <button
               type="button"
-              onClick={() => loadForms(selectedYear, selectedType)}
+              onClick={refreshList}
               disabled={isLoading}
               className="p-2 border border-slate-300 rounded-lg text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition disabled:opacity-50 flex-shrink-0"
               title="重新整理"
@@ -413,13 +463,20 @@ export const FormRecordsPanel: React.FC<Props> = ({
           </div>
         </div>
 
+        <p className="break-words text-xs leading-relaxed text-slate-600">
+          {selectedYear} 年{selectedType === "payment_request" ? " · 請款單" : selectedType === "seal_approval" ? " · 用印／簽呈" : ""}
+          {filterDetails.length > 0 && " · " + filterDetails.join(" · ")}
+          {filterState.searchQuery.trim() && " · 關鍵字「" + filterState.searchQuery.trim() + "」"}
+        </p>
+
         {/* 進階篩選下拉區塊（公司、專案、分案、廠商、歸檔狀態） */}
         {showAdvancedFilters && (
           <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-2.5">
             {/* 公司篩選 */}
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">公司：</label>
+              <label htmlFor="record-company" className="block text-xs font-semibold text-slate-600 mb-1">公司</label>
               <select
+                id="record-company"
                 value={filterState.selectedCompany}
                 onChange={(e) => handleFilterUpdate({ selectedCompany: e.target.value })}
                 className="w-full py-1.5 px-2.5 border border-slate-300 rounded-lg text-xs bg-white text-slate-800 outline-none focus:ring-1 focus:ring-blue-500"
@@ -435,8 +492,9 @@ export const FormRecordsPanel: React.FC<Props> = ({
 
             {/* 專案篩選 */}
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">主專案：</label>
+              <label htmlFor="record-project" className="block text-xs font-semibold text-slate-600 mb-1">主專案</label>
               <select
+                id="record-project"
                 value={filterState.selectedProjectId}
                 onChange={(e) => handleFilterUpdate({ selectedProjectId: e.target.value })}
                 className="w-full py-1.5 px-2.5 border border-slate-300 rounded-lg text-xs bg-white text-slate-800 outline-none focus:ring-1 focus:ring-blue-500"
@@ -452,8 +510,9 @@ export const FormRecordsPanel: React.FC<Props> = ({
 
             {/* 分案篩選 */}
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">分案：</label>
+              <label htmlFor="record-subproject" className="block text-xs font-semibold text-slate-600 mb-1">分案</label>
               <select
+                id="record-subproject"
                 value={filterState.selectedSubProjectId}
                 onChange={(e) => handleFilterUpdate({ selectedSubProjectId: e.target.value })}
                 className="w-full py-1.5 px-2.5 border border-slate-300 rounded-lg text-xs bg-white text-slate-800 outline-none focus:ring-1 focus:ring-blue-500"
@@ -469,8 +528,9 @@ export const FormRecordsPanel: React.FC<Props> = ({
 
             {/* 受款廠商篩選 */}
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">受款廠商：</label>
+              <label htmlFor="record-vendor" className="block text-xs font-semibold text-slate-600 mb-1">受款廠商</label>
               <select
+                id="record-vendor"
                 value={filterState.selectedVendorId}
                 onChange={(e) => handleFilterUpdate({ selectedVendorId: e.target.value })}
                 className="w-full py-1.5 px-2.5 border border-slate-300 rounded-lg text-xs bg-white text-slate-800 outline-none focus:ring-1 focus:ring-blue-500"
@@ -486,15 +546,16 @@ export const FormRecordsPanel: React.FC<Props> = ({
 
             {/* 歸檔狀態篩選 */}
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">歸檔狀態：</label>
+              <label htmlFor="record-archive" className="block text-xs font-semibold text-slate-600 mb-1">歸檔狀態</label>
               <select
+                id="record-archive"
                 value={filterState.selectedArchiveStatus}
                 onChange={(e) => handleFilterUpdate({ selectedArchiveStatus: e.target.value as any })}
                 className="w-full py-1.5 px-2.5 border border-slate-300 rounded-lg text-xs bg-white text-slate-800 outline-none focus:ring-1 focus:ring-blue-500"
               >
                 <option value="all">全部歸檔狀態</option>
                 <option value="archived">已歸檔 (Excel+PDF)</option>
-                <option value="not_archived">尚未正式產檔</option>
+                <option value="not_archived">尚未歸檔</option>
               </select>
             </div>
 
@@ -525,7 +586,7 @@ export const FormRecordsPanel: React.FC<Props> = ({
 
       {/* 錯誤警示 */}
       {apiError && (
-        <div className="flex items-center gap-2 p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-sm">
+        <div role="alert" className="flex items-center gap-2 p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-sm">
           <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-600" />
           <span>{apiError}</span>
         </div>
@@ -537,6 +598,11 @@ export const FormRecordsPanel: React.FC<Props> = ({
           <div className="flex flex-col items-center justify-center py-16 text-slate-400">
             <Loader2 className="w-8 h-8 animate-spin mb-2 text-blue-600" />
             <p className="text-sm font-medium">載入中...</p>
+          </div>
+        ) : listError ? (
+          <div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
+            <p role="alert" className="text-sm text-rose-700">{listError}</p>
+            <button type="button" onClick={refreshList} className="text-sm font-semibold text-blue-700 underline">重試載入表單</button>
           </div>
         ) : filteredList.length === 0 ? (
           <div className="text-center py-16 text-slate-400">
@@ -559,11 +625,9 @@ export const FormRecordsPanel: React.FC<Props> = ({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase tracking-wider">
-                    <th className="py-3 px-3">表單編號</th>
-                    <th className="py-3 px-3">類型</th>
-                    <th className="py-3 px-3">公司</th>
-                    <th className="py-3 px-3">專案／分案</th>
-                    <th className="py-3 px-3">受款廠商</th>
+                    <th className="py-3 px-3">表單主旨／受款廠商</th>
+                    <th className="py-3 px-3">公司／專案</th>
+                    <th className="py-3 px-3">申請日期／期別</th>
                     <th className="py-3 px-3 text-right">請款金額</th>
                     <th className="py-3 px-2 text-center">版本</th>
                     <th className="py-3 px-2 text-center">歸檔狀態</th>
@@ -577,42 +641,27 @@ export const FormRecordsPanel: React.FC<Props> = ({
                     const isOpening = isOpeningId === record.formId;
                     const archived = isFormArchived(record);
                     const currentVersion = record.version || 1;
+                    const display = recordDisplay.get(record.formId);
+                    const highlighted = record.formId === highlightedFormId;
 
                     return (
-                      <tr key={record.formId} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="py-3 px-3 font-mono text-xs font-medium text-blue-700 whitespace-nowrap">
-                          {record.formId}
+                      <tr key={record.formId} ref={highlighted ? highlightedRow : undefined} tabIndex={highlighted ? -1 : undefined}
+                        className={`transition-colors ${highlighted ? 'bg-blue-50' : 'hover:bg-slate-50/80'}`}>
+                        <td className="max-w-56 break-words px-3 py-3">
+                          <p className="font-semibold text-slate-900">{display?.title}</p>
+                          <p className="mt-1 flex flex-wrap gap-x-2 text-xs text-slate-600">
+                            <span>{isSeal ? '用印／簽呈' : '請款單'}</span><span className="font-mono">{record.formId}</span>
+                            {highlighted && <span className="font-semibold text-blue-800">剛補登</span>}
+                          </p>
                         </td>
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold ${
-                              isSeal
-                                ? 'bg-purple-50 text-purple-700 border border-purple-200'
-                                : 'bg-blue-50 text-blue-700 border border-blue-200'
-                            }`}
-                          >
-                            {isSeal ? <Stamp className="w-3 h-3" /> : <Receipt className="w-3 h-3" />}
-                            <span>{isSeal ? '用印／簽呈' : '請款單'}</span>
-                          </span>
+                        <td className="max-w-44 break-words px-3 py-3 text-slate-700">
+                          <div className="font-medium">{record.company || '—'}</div>
+                          {record.projectName && <p className="mt-0.5 text-xs text-slate-600">{record.projectName}</p>}
+                          {record.subProjectName && <p className="text-xs text-slate-600">{record.subProjectName}</p>}
                         </td>
-                        <td className="py-3 px-3 text-slate-800 font-medium">
-                          {record.company || '—'}
-                        </td>
-                        <td className="py-3 px-3 text-slate-600">
-                          <div className="font-medium text-slate-800">{record.projectName || '—'}</div>
-                          {record.subProjectName && (
-                            <div className="text-xs text-slate-500">{record.subProjectName}</div>
-                          )}
-                        </td>
-                        <td className="py-3 px-3 text-slate-700">
-                          {record.vendorName ? (
-                            <span className="inline-flex items-center gap-1">
-                              <Building2 className="w-3.5 h-3.5 text-slate-400" />
-                              <span>{record.vendorName}</span>
-                            </span>
-                          ) : (
-                            '—'
-                          )}
+                        <td className="py-3 px-3 text-xs text-slate-700 whitespace-nowrap">
+                          <p className="font-mono font-medium">{display?.applicationDate}</p>
+                          {!isSeal && <p className="mt-0.5 text-slate-500">{record.periodName || record.claimPeriodKey || '期別未登記'}</p>}
                         </td>
                         <td className="py-3 px-3 text-right font-mono font-medium text-slate-900 whitespace-nowrap">
                           {isSeal ? '—' : formatAmount(record.amount)}
@@ -631,7 +680,7 @@ export const FormRecordsPanel: React.FC<Props> = ({
                           ) : (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
                               <Clock className="w-3 h-3 text-amber-600" />
-                              <span>尚未正式產檔</span>
+                              <span>尚未歸檔</span>
                             </span>
                           )}
                         </td>
@@ -652,7 +701,7 @@ export const FormRecordsPanel: React.FC<Props> = ({
                               ) : (
                                 <FolderOpen className="w-3.5 h-3.5" />
                               )}
-                              <span>開啟</span>
+                              <span>開啟編輯</span>
                             </button>
 
                             <button
@@ -662,7 +711,7 @@ export const FormRecordsPanel: React.FC<Props> = ({
                               title="檢視歷史歸檔版本"
                             >
                               <History className="w-3.5 h-3.5" />
-                              <span>版本</span>
+                              <span>歷史版本</span>
                             </button>
 
                             {record.excelFileId ? (
@@ -731,9 +780,12 @@ export const FormRecordsPanel: React.FC<Props> = ({
                 const isOpening = isOpeningId === record.formId;
                 const archived = isFormArchived(record);
                 const currentVersion = record.version || 1;
+                const display = recordDisplay.get(record.formId);
+                const highlighted = record.formId === highlightedFormId;
 
                 return (
-                  <div key={record.formId} className="p-4 space-y-2.5 hover:bg-slate-50/60 transition">
+                  <div key={record.formId} ref={highlighted ? highlightedCard : undefined} tabIndex={highlighted ? -1 : undefined}
+                    className={`p-4 space-y-2.5 transition ${highlighted ? 'bg-blue-50' : 'hover:bg-slate-50/60'}`}>
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-mono text-xs font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
@@ -752,6 +804,7 @@ export const FormRecordsPanel: React.FC<Props> = ({
                         <span className="font-mono text-xs font-bold bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded border border-slate-200">
                           v{currentVersion}
                         </span>
+                        {highlighted && <span className="text-xs font-semibold text-blue-800">剛補登</span>}
                       </div>
                       {archived ? (
                         <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
@@ -759,13 +812,19 @@ export const FormRecordsPanel: React.FC<Props> = ({
                         </span>
                       ) : (
                         <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
-                          尚未正式產檔
+                          尚未歸檔
                         </span>
                       )}
                     </div>
 
                     <div className="text-sm space-y-1 text-slate-700">
-                      <div className="font-semibold text-slate-900">{record.company || '—'}</div>
+                      <div className="font-semibold text-slate-900">{display?.title}</div>
+                      <p className="text-xs text-slate-600">申請日期 <span className="font-mono">{display?.applicationDate}</span></p>
+                      {!isSeal && <p className="text-xs text-slate-600">請款期別 {record.periodName || record.claimPeriodKey || '未登記'}</p>}
+                      {!isSeal && record.amount !== undefined && (
+                        <p className="text-sm font-semibold text-blue-700">請款金額 {formatAmount(record.amount)}</p>
+                      )}
+                      {record.company && <p className="text-xs text-slate-600">{record.company}</p>}
                       {record.projectName && (
                         <div className="text-xs text-slate-600 flex items-center gap-1">
                           <span className="text-slate-400">專案：</span>
@@ -776,17 +835,6 @@ export const FormRecordsPanel: React.FC<Props> = ({
                         <div className="text-xs text-slate-600 flex items-center gap-1">
                           <span className="text-slate-400">分案：</span>
                           <span>{record.subProjectName}</span>
-                        </div>
-                      )}
-                      {record.vendorName && (
-                        <div className="text-xs text-slate-600 flex items-center gap-1">
-                          <span className="text-slate-400">廠商：</span>
-                          <span>{record.vendorName}</span>
-                        </div>
-                      )}
-                      {!isSeal && record.amount !== undefined && (
-                        <div className="text-sm font-semibold text-blue-700 pt-0.5">
-                          請款金額：{formatAmount(record.amount)}
                         </div>
                       )}
                       <div className="text-xs text-slate-400 font-mono pt-1">
@@ -810,7 +858,7 @@ export const FormRecordsPanel: React.FC<Props> = ({
                           ) : (
                             <>
                               <FolderOpen className="w-4 h-4" />
-                              <span>開啟此表單</span>
+                              <span>開啟編輯</span>
                             </>
                           )}
                         </button>
@@ -826,7 +874,7 @@ export const FormRecordsPanel: React.FC<Props> = ({
                       </div>
 
                       {(record.excelFileId || record.pdfFileId) ? (
-                        <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+                        <div aria-label="現行歸檔檔案" role="group" className="grid grid-cols-3 gap-1.5 pt-0.5">
                           {record.excelFileId ? (
                             <button
                               type="button"
@@ -935,13 +983,13 @@ export const FormRecordsPanel: React.FC<Props> = ({
       {/* 歷史版本 Modal */}
       {versionModalRecord && (
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-4">
-          <div className="bg-white w-full max-w-lg rounded-2xl shadow-xl border border-slate-200 overflow-hidden flex flex-col max-h-[85vh]">
+          <div role="dialog" aria-modal="true" aria-labelledby="record-history-title" className="bg-white w-full max-w-lg rounded-2xl shadow-xl border border-slate-200 overflow-hidden flex flex-col max-h-[85dvh]">
             {/* Modal Header */}
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
               <div className="flex items-center gap-2">
                 <History className="w-5 h-5 text-indigo-600" />
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
+                  <h3 id="record-history-title" className="text-sm font-bold text-slate-900">
                     表單歷史歸檔版本 — {versionModalRecord.formId}
                   </h3>
                   <p className="text-xs text-slate-500">
@@ -951,6 +999,7 @@ export const FormRecordsPanel: React.FC<Props> = ({
               </div>
               <button
                 type="button"
+                aria-label="關閉歷史版本"
                 onClick={handleCloseVersionModal}
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 transition"
               >

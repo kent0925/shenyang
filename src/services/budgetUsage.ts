@@ -9,6 +9,7 @@
  */
 
 import type { FormRecord } from '../models/backend';
+import { parsePaymentAmount } from '../utils/format';
 
 export const BUDGET_CONSUMING_STATUSES = ['submitted', 'approved'] as const;
 export const BUDGET_EXCLUDED_STATUSES = ['draft', 'rejected', 'cancelled'] as const;
@@ -29,14 +30,11 @@ export interface BudgetUsageSummary {
  * 安全解析千分位字串或數值金額
  */
 export function parseSafeAmount(val: string | number | undefined | null): number {
-  if (val === undefined || val === null) return 0;
-  if (typeof val === 'number') {
-    return Number.isFinite(val) ? Math.max(0, val) : 0;
-  }
-  const clean = String(val).replace(/,/g, '').trim();
-  if (!clean) return 0;
-  const num = Number(clean);
-  return Number.isFinite(num) ? Math.max(0, num) : 0;
+  return Math.max(0, parsePaymentAmount(val) ?? 0);
+}
+
+export function getEffectiveBudget(budgetAmount?: number, terminatedAmount?: number): number {
+  return Math.max(0, parseSafeAmount(budgetAmount) - parseSafeAmount(terminatedAmount));
 }
 
 /**
@@ -62,7 +60,7 @@ export function calculateBudgetUsage(params: {
   // 1. 計算項目有效預算
   const bAmount = Number.isFinite(budgetAmount) ? Math.max(0, budgetAmount) : 0;
   const tAmount = Number.isFinite(terminatedAmount) ? Math.max(0, terminatedAmount) : 0;
-  const effectiveBudget = Math.max(0, bAmount - tAmount);
+  const effectiveBudget = getEffectiveBudget(bAmount, tAmount);
 
   // 2. 加總同 budgetItemId、消耗狀態且非自表單的請款額
   let usedOther = 0;

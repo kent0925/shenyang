@@ -1,10 +1,15 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { BudgetClaimSummaryButton } from '../master-data/BudgetClaimSummary';
+import { ExtraAllocationsSection } from './ExtraAllocationsSection';
+import { allocationDetailLineCount, allocationsOf, expandPaymentRecords, hasMultipleAllocations } from '../../services/paymentAllocations';
 import { PaymentRequestData } from '../../models/paymentRequest';
 import { DEFAULT_COMPANIES } from '../../models/sealApproval';
 import type { Project, Vendor, BudgetItem, FormRecord, SubProject, VendorBankAccount } from '../../models/backend';
 import { getBankAccountKey } from '../../services/vendorSync';
 import { backendStorageService } from '../../services/backendStorage';
 import { calculateBudgetUsage, BudgetUsageSummary } from '../../services/budgetUsage';
+import { getFormStorageYear } from '../../services/formAdapters';
+import { type findDuplicateHistoricalClaims, hasPaymentHistoryScope, loadPaymentHistory, suggestNextInstallment } from '../../services/paymentHistory';
 import {
   AlertCircle,
   Calendar,
@@ -22,7 +27,7 @@ import {
   Trash2,
   RotateCcw,
 } from 'lucide-react';
-import { calculatePayableAmount, formatCurrency } from '../../utils/format';
+import { calculatePayableAmount, calculatePaymentAmounts, formatCurrency } from '../../utils/format';
 import { validateTaxId, lookupCompanyByTaxId } from '../../services/companyLookup';
 import {
   loadBanks,
@@ -33,10 +38,40 @@ import {
 
 interface Props {
   data: PaymentRequestData;
-  onChange: (data: PaymentRequestData) => void;
+  onChange: React.Dispatch<React.SetStateAction<PaymentRequestData>>;
   errors: Record<string, string>;
   currentFormId?: string;
+  historicalDateRange?: { min: string; max: string };
+  historicalClaimCheck?: {
+    status: 'checking' | 'unavailable' | 'ready';
+    matches: ReturnType<typeof findDuplicateHistoricalClaims>;
+  };
+  installmentManuallyEdited: boolean;
+  onInstallmentChange: (installment: string, source: 'manual' | 'automatic') => void;
   onOverBudgetChange?: (isOver: boolean) => void;
+}
+
+const EMPTY_PROJECT_FORMS: FormRecord[] = [];
+
+function DuplicateClaimNotice({ id, label, matches }: {
+  id: string;
+  label: string;
+  matches: ReturnType<typeof findDuplicateHistoricalClaims>;
+}) {
+  return (
+    <div id={id} role="status" className="text-xs leading-relaxed">
+      {matches.length > 0 && (
+        <div className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-amber-900">
+          <p className="font-semibold">{label}已有 {matches.length} 筆請款。</p>
+          <ul className="mt-1 space-y-0.5">
+            {matches.slice(0, 3).map(match => (
+              <li key={match.formId}>{match.formId}{match.applyDate && ` · ${match.applyDate}`}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export const PaymentRequestForm: React.FC<Props> = ({
@@ -44,8 +79,14 @@ export const PaymentRequestForm: React.FC<Props> = ({
   onChange,
   errors,
   currentFormId,
+  historicalDateRange,
+  historicalClaimCheck,
+  installmentManuallyEdited,
+  onInstallmentChange,
   onOverBudgetChange,
 }) => {
+  const [showHistoricalDetails, setShowHistoricalDetails] = useState(false);
+  const [isEditingCurrentAmount, setIsEditingCurrentAmount] = useState(false);
   const [banks, setBanks] = useState<FinancialInstitution[]>([]);
   const [isSearchingCompany, setIsSearchingCompany] = useState(false);
   const [companySearchMsg, setCompanySearchMsg] = useState<{
@@ -58,7 +99,8 @@ export const PaymentRequestForm: React.FC<Props> = ({
   const [subProjects, setSubProjects] = useState<SubProject[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [budgetItems, setBudgetItems] = useState<BudgetItem[]>([]);
-  const [projectForms, setProjectForms] = useState<FormRecord[]>([]);
+  const [projectHistory, setProjectHistory] = useState<{ projectId?: string; year: number; forms?: FormRecord[] }>();
+  const [paymentHistory, setPaymentHistory] = useState<{ projectId?: string; year: number; forms?: FormRecord[] }>();
   const [isLoadingMaster, setIsLoadingMaster] = useState(false);
   const [isLoadingBudget, setIsLoadingBudget] = useState(false);
   const [isManualProjectMode, setIsManualProjectMode] = useState<boolean>(!data.projectId && !!data.project);
@@ -93,12 +135,16 @@ export const PaymentRequestForm: React.FC<Props> = ({
 
   // 當前年度判斷
   const currentYear = useMemo(() => {
-    if (data.applyDate) {
-      const parsed = parseInt(data.applyDate.split('-')[0], 10);
-      if (Number.isFinite(parsed) && parsed > 1900) return parsed;
-    }
-    return new Date().getFullYear();
-  }, [data.applyDate]);
+    return getFormStorageYear(data.applyDate, currentFormId);
+  }, [data.applyDate, currentFormId]);
+  const isHistoricalPayment = Boolean(historicalDateRange);
+  const hideDetails = isHistoricalPayment && !showHistoricalDetails;
+  useEffect(() => {
+    if (isHistoricalPayment && (errors.vendorTaxId || errors.chequeTerms)) setShowHistoricalDetails(true);
+  }, [isHistoricalPayment, errors]);
+  const canLoadBudget = !historicalDateRange || (
+    data.applyDate >= historicalDateRange.min && data.applyDate <= historicalDateRange.max
+  );
 
   // 依公司篩選專案清單
   const filteredProjects = useMemo(() => {
@@ -108,36 +154,115 @@ export const PaymentRequestForm: React.FC<Props> = ({
 
   // 當 projectId 或年度變更時載入預算項目與請款紀錄
   useEffect(() => {
-    if (!data.projectId) {
+    if (!data.projectId || !canLoadBudget) {
       setBudgetItems([]);
-      setProjectForms([]);
+      setProjectHistory(undefined);
+      setIsLoadingBudget(false);
       return;
     }
 
+    let current = true;
     setIsLoadingBudget(true);
     Promise.all([
       backendStorageService.listBudgetItems({ year: currentYear, projectId: data.projectId, subProjectId: data.subProjectId }).catch(() => [] as BudgetItem[]),
-      backendStorageService.listForms({ year: currentYear, formType: 'payment_request', projectId: data.projectId }).catch(() => [] as FormRecord[]),
+      backendStorageService.listForms({ year: currentYear, formType: 'payment_request', projectId: data.projectId }).catch(() => undefined),
     ])
       .then(([items, forms]) => {
+        if (!current) return;
         setBudgetItems(items);
-        setProjectForms(forms);
+        setProjectHistory({ projectId: data.projectId, year: currentYear, forms });
         // 若表單已連結預算項目但合約總額為空，自動帶入該預算額度數值
-        if (data.budgetItemId && !data.contractTotal) {
-          const matched = items.find((b) => b.budgetItemId === data.budgetItemId);
+        onChange(previous => {
+          if (previous.projectId !== data.projectId || previous.subProjectId !== data.subProjectId || previous.contractTotal) return previous;
+          const matched = items.find((b) => b.budgetItemId === previous.budgetItemId);
           if (matched && matched.budgetAmount !== undefined && matched.budgetAmount !== null) {
-            onChange({
-              ...data,
+            return {
+              ...previous,
               contractTotal: formatCurrency(matched.budgetAmount),
-              ...(!data.expenseNature && matched.itemName ? { expenseNature: matched.itemName } : {}),
-            });
+              ...(!previous.expenseNature && matched.itemName ? { expenseNature: matched.itemName } : {}),
+            };
           }
-        }
+          return previous;
+        });
       })
       .finally(() => {
-        setIsLoadingBudget(false);
+        if (current) setIsLoadingBudget(false);
       });
-  }, [data.projectId, data.subProjectId, currentYear]);
+    return () => { current = false; };
+  }, [data.projectId, data.subProjectId, currentYear, canLoadBudget]);
+
+  const projectForms = projectHistory?.projectId === data.projectId && projectHistory?.year === currentYear
+    ? projectHistory.forms ?? EMPTY_PROJECT_FORMS
+    : EMPTY_PROJECT_FORMS;
+
+  // 合併多分案的請款單拆成每個分案一筆，預算餘額才會算到正確的預算項目。
+  const expandedProjectForms = useMemo(() => expandPaymentRecords(projectForms), [projectForms]);
+  const [isExtraOverBudget, setIsExtraOverBudget] = useState(false);
+  const isMultiAllocation = hasMultipleAllocations(data);
+
+  const hasHistoryScope = hasPaymentHistoryScope(data);
+  const suggestInstallment = !currentFormId && !installmentManuallyEdited;
+  const needsPaymentHistory = suggestInstallment && hasHistoryScope;
+  const projectId = data.projectId;
+  useEffect(() => {
+    if (!needsPaymentHistory) {
+      setPaymentHistory(undefined);
+      return;
+    }
+
+    let current = true;
+    loadPaymentHistory(currentYear, projectId)
+      .then(forms => {
+        if (current) setPaymentHistory({ projectId, year: currentYear, forms });
+      })
+      .catch(() => {
+        if (current) setPaymentHistory({ projectId, year: currentYear });
+      });
+    return () => { current = false; };
+  }, [needsPaymentHistory, currentYear, projectId]);
+
+  const matchingHistory = paymentHistory?.projectId === projectId && paymentHistory?.year === currentYear
+    ? paymentHistory
+    : undefined;
+  const duplicateDates = historicalClaimCheck?.matches.filter(match => match.sameDate) ?? [];
+  const duplicateInstallments = historicalClaimCheck?.matches.filter(match => match.sameInstallment) ?? [];
+  const suggestedInstallment = !suggestInstallment ? undefined
+    : !hasHistoryScope ? '1'
+    : matchingHistory?.forms && suggestNextInstallment(data, matchingHistory.forms);
+
+  let installmentStatus = '自動帶入';
+  let installmentHint = '可直接修改期次。';
+  if (historicalDateRange) {
+    installmentStatus = '原始期次';
+    installmentHint = '請依原始請款紀錄填寫期次。';
+  } else if (installmentManuallyEdited) {
+    installmentStatus = '手動輸入';
+    installmentHint = '預覽與存檔會使用你輸入的期次。';
+  } else if (currentFormId) {
+    installmentStatus = '已存檔期次';
+  } else if (!hasHistoryScope) {
+    installmentStatus = '待選資料';
+    installmentHint = data.budgetType === 'unbudgeted'
+      ? '選定專案、廠商並填好合約編號後，會帶入下一期。'
+      : '選定專案、廠商與預算項目後，會帶入下一期。';
+  } else if (matchingHistory && !matchingHistory.forms) {
+    installmentStatus = '讀取失敗';
+    installmentHint = '可手動填寫期次，或透過「預覽」重試讀取。';
+  } else if (!matchingHistory) {
+    installmentStatus = '讀取中';
+    installmentHint = '正在讀取這個專案的前期請款紀錄。';
+  } else if (suggestedInstallment === '1') {
+    installmentHint = '查無符合的前期期次，從第 1 期開始。';
+  }
+
+  useEffect(() => {
+    if (suggestedInstallment) onInstallmentChange(suggestedInstallment, 'automatic');
+  }, [suggestedInstallment, onInstallmentChange]);
+
+  const mainInstallment = data.installment;
+  const markInstallmentManual = React.useCallback(() => {
+    onInstallmentChange(mainInstallment || '', 'manual');
+  }, [onInstallmentChange, mainInstallment]);
 
   // 選取的預算項目
   const selectedBudgetItem = useMemo(() => {
@@ -145,12 +270,11 @@ export const PaymentRequestForm: React.FC<Props> = ({
     return budgetItems.find((b) => b.budgetItemId === data.budgetItemId);
   }, [budgetItems, data.budgetItemId]);
 
-  // 新表單只能選 active 預算項目；既有表單若已連結 closed 項目仍保留顯示。
   const selectableBudgetItems = useMemo(() => {
     return budgetItems.filter(
-      (item) => item.status === 'active' || item.budgetItemId === data.budgetItemId
+      (item) => isHistoricalPayment || item.status === 'active' || item.budgetItemId === data.budgetItemId
     );
-  }, [budgetItems, data.budgetItemId]);
+  }, [budgetItems, data.budgetItemId, isHistoricalPayment]);
 
   // 預算使用計算
   const budgetUsage: BudgetUsageSummary | null = useMemo(() => {
@@ -160,21 +284,18 @@ export const PaymentRequestForm: React.FC<Props> = ({
     return calculateBudgetUsage({
       budgetAmount: selectedBudgetItem.budgetAmount,
       terminatedAmount: selectedBudgetItem.terminatedAmount,
-      forms: projectForms,
+      forms: expandedProjectForms,
       selectedBudgetItemId: data.budgetItemId,
       currentFormId,
       currentAmount: data.currentAmount,
     });
-  }, [data.budgetType, data.budgetItemId, selectedBudgetItem, projectForms, currentFormId, data.currentAmount]);
+  }, [data.budgetType, data.budgetItemId, selectedBudgetItem, expandedProjectForms, currentFormId, data.currentAmount]);
 
   // 即時通知超額狀態
   useEffect(() => {
-    if (data.budgetType === 'unbudgeted' || !data.budgetItemId || !budgetUsage) {
-      onOverBudgetChange?.(false);
-    } else {
-      onOverBudgetChange?.(budgetUsage.isOverBudget);
-    }
-  }, [budgetUsage, data.budgetType, data.budgetItemId, onOverBudgetChange]);
+    const mainOver = !(data.budgetType === 'unbudgeted' || !data.budgetItemId || !budgetUsage) && budgetUsage.isOverBudget;
+    onOverBudgetChange?.(mainOver || (isMultiAllocation && isExtraOverBudget));
+  }, [budgetUsage, data.budgetType, data.budgetItemId, onOverBudgetChange, isMultiAllocation, isExtraOverBudget]);
 
   const taxIdValue = (data.vendorTaxId || '').trim();
   const isTaxIdValid = validateTaxId(taxIdValue);
@@ -225,21 +346,17 @@ export const PaymentRequestForm: React.FC<Props> = ({
 
       if (result && result.found && (result.name || result.companyName)) {
         const newVendor = (result.name || result.companyName)!.trim();
-        const updates: Partial<PaymentRequestData> = {
-          vendor: newVendor,
-        };
-
-        if (data.accountNameSameAsVendor !== false) {
-          updates.accountName = newVendor;
-          updates.bankAccount = {
-            ...data.bankAccount,
-            accountName: newVendor,
-          };
-        }
-
-        onChange({
-          ...data,
-          ...updates,
+        onChange(previous => {
+          if ((previous.vendorTaxId || '').trim() !== cleanId || previous.vendor !== data.vendor) return previous;
+          const updates: Partial<PaymentRequestData> = { vendor: newVendor };
+          if (previous.accountNameSameAsVendor !== false) {
+            updates.accountName = newVendor;
+            updates.bankAccount = {
+              ...previous.bankAccount,
+              accountName: newVendor,
+            };
+          }
+          return { ...previous, ...updates };
         });
 
         setCompanySearchMsg({
@@ -274,6 +391,8 @@ export const PaymentRequestForm: React.FC<Props> = ({
 
   // 滿 8 碼且新制校驗通過後 500ms Debounce 自動查詢
   useEffect(() => {
+    abortControllerRef.current?.abort();
+    setIsSearchingCompany(false);
     // 若來源為廠商主檔帶入，不執行統編查詢
     if (taxIdSourceRef.current === 'vendorMaster') {
       return;
@@ -284,7 +403,10 @@ export const PaymentRequestForm: React.FC<Props> = ({
       const timer = setTimeout(() => {
         performTaxIdLookup(cleanId, false);
       }, 500);
-      return () => clearTimeout(timer);
+      return () => {
+        clearTimeout(timer);
+        abortControllerRef.current?.abort();
+      };
     } else {
       if (cleanId.length < 8) {
         lastQueriedTaxIdRef.current = '';
@@ -926,19 +1048,41 @@ export const PaymentRequestForm: React.FC<Props> = ({
     });
   };
 
-  const payable = calculatePayableAmount(
+  const currentAmountInput = String(data.currentAmount ?? '');
+  const decimalAmount = /^([+-]?\d+)(\.\d*)?$/.exec(currentAmountInput.trim().replace(/,/g, ''));
+  const currentAmountDisplay = !isEditingCurrentAmount && decimalAmount
+    ? decimalAmount[1].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (decimalAmount[2] ?? '')
+    : currentAmountInput;
+
+  const mainPayable = calculatePayableAmount(
     data.currentAmount,
     data.retentionAmount,
     data.advanceDeduction,
     data.penaltyDiscount
   );
+  const payable = isMultiAllocation
+    ? allocationsOf(data).reduce((sum, allocation) => sum + calculatePaymentAmounts(allocation).payable, 0)
+    : mainPayable;
 
   const descLines = data.description ? data.description.split('\n') : [];
   const lineCount = descLines.length;
-  const isOverLimit = lineCount > 16;
+  // 合併多分案時，請款說明區最上方會先放分案明細，可用行數相對減少。
+  const detailLineCount = allocationDetailLineCount(data);
+  const descLineLimit = 16 - detailLineCount;
+  const isOverLimit = lineCount > descLineLimit;
 
   return (
     <div className="space-y-6">
+      {isHistoricalPayment && (
+        <button
+          type="button"
+          aria-expanded={showHistoricalDetails}
+          onClick={() => setShowHistoricalDetails(open => !open)}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-blue-800 hover:bg-blue-50"
+        >
+          {showHistoricalDetails ? '收合補充欄位' : '顯示補充欄位'}
+        </button>
+      )}
       {/* 區塊一：基本與案件資訊 */}
       <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
         <h3 className="text-sm font-bold text-slate-800 mb-3 flex items-center justify-between">
@@ -997,19 +1141,41 @@ export const PaymentRequestForm: React.FC<Props> = ({
 
           {/* 申請日期 */}
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              申請日期 <span className="text-red-500">*</span>
+            <label htmlFor="payment-apply-date" className="block text-xs font-semibold text-slate-700 mb-1">
+              {historicalDateRange ? '原始申請日期' : '申請日期'} <span className="text-red-500">*</span>
             </label>
             <div className="relative">
               <input
+                id="payment-apply-date"
                 type="date"
+                aria-describedby={duplicateDates.length ? 'payment-date-check' : undefined}
                 value={data.applyDate}
-                onChange={(e) => onChange({ ...data, applyDate: e.target.value })}
+                min={historicalDateRange?.min}
+                max={historicalDateRange?.max}
+                onChange={(e) => {
+                  const applyDate = e.target.value;
+                  const yearChanged = historicalDateRange && applyDate.slice(0, 4) !== data.applyDate.slice(0, 4);
+                  if (yearChanged) setBudgetItems([]);
+                  onChange({
+                    ...data,
+                    applyDate,
+                    ...(yearChanged && data.budgetItemId ? { budgetItemId: '', budgetItemName: '', contractTotal: '' } : {}),
+                  });
+                }}
                 className="w-full px-3 py-2 pl-9 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 bg-white"
               />
               <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
             </div>
             {errors.applyDate && <p className="text-xs text-red-500 mt-1">{errors.applyDate}</p>}
+            {historicalClaimCheck && (
+              <>
+                {historicalClaimCheck.status === 'checking' && <p role="status" className="mt-1.5 text-xs text-slate-600">正在核對原始日期與期次…</p>}
+                {historicalClaimCheck.status === 'unavailable' && (
+                  <p role="status" className="mt-1.5 text-xs text-amber-800">暫時無法核對日期與期次，可按「儲存補登」重試核對。</p>
+                )}
+                <DuplicateClaimNotice id="payment-date-check" label="相同申請日期" matches={duplicateDates} />
+              </>
+            )}
           </div>
 
           {/* 專案代號/名稱 (連動專案主檔) */}
@@ -1119,7 +1285,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
           </div>
 
           {/* 請購單編號 */}
-          <div>
+          <div hidden={hideDetails}>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
               請購單編號
             </label>
@@ -1133,7 +1299,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
           </div>
 
           {/* 費用歸屬部門 */}
-          <div>
+          <div hidden={hideDetails}>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
               費用歸屬部門
             </label>
@@ -1147,7 +1313,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
           </div>
 
           {/* 合約/訂購單編號 */}
-          <div>
+          <div hidden={hideDetails}>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
               合約／訂購單編號
             </label>
@@ -1212,7 +1378,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
               <div className="md:col-span-8">
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-semibold text-slate-700">
-                    預算項目 (年度: {currentYear}) <span className="text-red-500">*</span>
+                    預算項目{canLoadBudget && ` (年度: ${currentYear})`} <span className="text-red-500">*</span>
                   </label>
                   {isLoadingBudget && (
                     <span className="text-xs text-blue-600 flex items-center gap-1">
@@ -1221,13 +1387,14 @@ export const PaymentRequestForm: React.FC<Props> = ({
                   )}
                 </div>
 
-                {!data.projectId || !data.subProjectId ? (
+                {!canLoadBudget || !data.projectId || !data.subProjectId ? (
                   <div className="p-2 bg-slate-100 border border-dashed border-slate-300 rounded-lg text-xs text-slate-500">
-                    請先於上方選擇「專案主檔」與「分案」，方可載入該分案之預算項目。
+                    {!canLoadBudget ? '請先填寫原始申請日期。' : '先選擇專案與分案，即可選擇該分案的預算項目。'}
                   </div>
                 ) : (
                   <select
                     value={data.budgetItemId || ''}
+                    disabled={isLoadingBudget}
                     onChange={(e) => {
                       const bId = e.target.value;
                       const matched = budgetItems.find((b) => b.budgetItemId === bId);
@@ -1287,6 +1454,14 @@ export const PaymentRequestForm: React.FC<Props> = ({
                       </option>
                     ))}
                   </select>
+                )}
+                {data.budgetItemId && (
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-slate-600">選取預算項目會帶入合約金額。若已指定廠商，也會帶入廠商資料。</p>
+                    {selectedBudgetItem && !isLoadingBudget && projectHistory?.year === currentYear && projectHistory.projectId === data.projectId && (
+                      <BudgetClaimSummaryButton key={`${currentYear}-${selectedBudgetItem.budgetItemId}`} budget={selectedBudgetItem} year={currentYear} />
+                    )}
+                  </div>
                 )}
                 {errors.budgetItemId && <p className="text-xs text-red-500 mt-1">{errors.budgetItemId}</p>}
               </div>
@@ -1396,7 +1571,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
           <div className="flex items-center gap-2">
             <Building className="w-4 h-4 text-blue-600" />
-            <h3 className="text-sm font-bold text-slate-800">受款人／廠商與匯款帳號</h3>
+            <h3 className="text-sm font-bold text-slate-800">{hideDetails ? '受款人／廠商' : '受款人／廠商與匯款帳號'}</h3>
           </div>
           {/* 廠商主檔快速帶入選單 */}
           <div className="flex items-center gap-2">
@@ -1406,7 +1581,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
               onChange={(e) => handleSelectVendorFromMaster(e.target.value)}
               className="px-2.5 py-1 text-xs border border-slate-300 rounded-lg bg-white text-slate-700 focus:ring-2 focus:ring-blue-500 max-w-xs"
             >
-              <option value="">-- 從廠商主檔快速帶入 (選填) --</option>
+              <option value="">從廠商主檔帶入（選填）</option>
               {vendors.map((v) => (
                 <option key={v.vendorId} value={v.vendorId}>
                   {v.vendorName} {v.taxId ? `(${v.taxId})` : ''} {!v.isActive ? '(已停用)' : ''}
@@ -1418,9 +1593,9 @@ export const PaymentRequestForm: React.FC<Props> = ({
 
         {/* 統一編號與受款人/廠商 */}
         <div className="p-3 bg-white border border-slate-200 rounded-lg mb-4 space-y-3">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className={`grid grid-cols-1 gap-4 ${hideDetails ? '' : 'md:grid-cols-2'}`}>
             {/* 統一編號 */}
-            <div>
+            <div hidden={hideDetails}>
               <div className="flex items-center justify-between mb-1">
                 <label className="block text-xs font-semibold text-slate-700">
                   統一編號（選填）
@@ -1448,6 +1623,8 @@ export const PaymentRequestForm: React.FC<Props> = ({
                   type="text"
                   maxLength={8}
                   placeholder="8 碼數字"
+                  aria-invalid={Boolean(errors.vendorTaxId)}
+                  aria-describedby={errors.vendorTaxId ? 'payment-vendor-tax-id-error' : undefined}
                   value={data.vendorTaxId || ''}
                   onChange={(e) => {
                     taxIdSourceRef.current = 'manual';
@@ -1488,6 +1665,9 @@ export const PaymentRequestForm: React.FC<Props> = ({
                   )}
                 </button>
               </div>
+              {errors.vendorTaxId && (
+                <p id="payment-vendor-tax-id-error" className="text-xs text-red-600 mt-1.5">{errors.vendorTaxId}</p>
+              )}
               {companySearchMsg && (
                 <p
                   className={`text-xs mt-1.5 flex items-center gap-1 ${
@@ -1531,7 +1711,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
         </div>
 
         {/* 金融機構與帳號結構化輸入 */}
-        <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-4">
+        <div hidden={hideDetails} className="p-3 bg-white border border-slate-200 rounded-lg space-y-4">
           <div className="flex items-center justify-between pb-2 border-b border-slate-100 flex-wrap gap-2">
             <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
               <Landmark className="w-4 h-4 text-slate-600" />
@@ -1798,7 +1978,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
           <div className="mt-2 pt-2.5 border-t border-slate-100 flex items-start gap-2 text-[11px] text-slate-500 leading-relaxed">
             <ShieldCheck className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
             <span>
-              只有使用者主動使用統編查詢時，8 碼統編會送至 Vercel 查詢 Proxy 並轉送政府公開商工資料服務。廠商名稱、戶名、銀行帳號、金額、請款內容及 Excel/PDF 不會被 Proxy 儲存或傳送。
+              統編查詢使用政府公開商工資料。請款資料會在儲存時寫入公司表單資料庫。
             </span>
           </div>
         </div>
@@ -1808,24 +1988,33 @@ export const PaymentRequestForm: React.FC<Props> = ({
       <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
         <h3 className="text-sm font-bold text-slate-800 mb-3 flex items-center gap-2">
           <DollarSign className="w-4 h-4 text-blue-600" />
-          <span>金額與付款明細</span>
+          <span>{hideDetails ? '請款期次與金額' : '金額與付款明細'}</span>
         </h3>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 mb-4">
           {/* 請款期次 */}
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">請款期次</label>
+            <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2">
+              <label htmlFor="payment-installment" className="text-xs font-semibold text-slate-700">請款期次</label>
+              <span className="text-xs font-medium text-blue-700">{installmentStatus}</span>
+            </div>
             <input
+              id="payment-installment"
+              aria-describedby={duplicateInstallments.length ? 'payment-installment-hint payment-installment-check' : 'payment-installment-hint'}
               type="text"
               placeholder="例如 1 或 第一期"
               value={data.installment || ''}
-              onChange={(e) => onChange({ ...data, installment: e.target.value })}
+              onChange={(e) => onInstallmentChange(e.target.value, 'manual')}
               className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 bg-white"
             />
+            <p id="payment-installment-hint" role="status" className="mt-1.5 text-xs leading-relaxed text-slate-600">
+              {installmentHint}
+            </p>
+            {historicalClaimCheck && <DuplicateClaimNotice id="payment-installment-check" label="相同期次" matches={duplicateInstallments} />}
           </div>
 
           {/* 費用性質 */}
-          <div>
+          <div hidden={hideDetails}>
             <label className="block text-xs font-semibold text-slate-700 mb-1">費用性質</label>
             <input
               type="text"
@@ -1837,7 +2026,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
           </div>
 
           {/* 合約/訂購總額 */}
-          <div>
+          <div hidden={hideDetails}>
             <label className="block text-xs font-semibold text-slate-700 mb-1">合約／訂購單總額</label>
             <input
               type="text"
@@ -1849,7 +2038,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
           </div>
 
           {/* 付款到期日 */}
-          <div>
+          <div hidden={hideDetails}>
             <label className="block text-xs font-semibold text-slate-700 mb-1">付款到期日</label>
             <div className="relative">
               <input
@@ -1865,21 +2054,35 @@ export const PaymentRequestForm: React.FC<Props> = ({
 
         {/* 本期明細 */}
         <div className="p-3 bg-white border border-slate-200 rounded-lg">
-          <p className="text-xs font-bold text-slate-700 mb-2">本期款項明細：</p>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-3">
-            <div>
-              <label className="block text-xs text-slate-600 mb-1">(1) 請款/驗收/預付額 <span className="text-red-500">*</span></label>
+          <p className="text-xs font-bold text-slate-700 mb-2">
+            本期款項明細{isMultiAllocation && `（主分案：${data.subProjectName || '未選分案'}）`}
+          </p>
+          <div className={`grid gap-3 mb-3 ${hideDetails ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
+            <div className="flex min-w-0 flex-col">
+              <label htmlFor="payment-current-amount" className="mb-1 flex-1 text-xs text-slate-600">
+                (1) 請款／驗收／<span className="whitespace-nowrap">預付額 <span className="text-red-500">*</span></span>
+              </label>
               <input
+                id="payment-current-amount"
                 type="text"
+                inputMode="decimal"
+                aria-invalid={Boolean(errors.currentAmount)}
+                aria-describedby={errors.currentAmount ? 'payment-current-amount-error' : undefined}
                 placeholder="0"
-                value={data.currentAmount}
-                onChange={(e) => onChange({ ...data, currentAmount: e.target.value })}
+                value={currentAmountDisplay}
+                onBlur={() => setIsEditingCurrentAmount(false)}
+                onChange={(e) => {
+                  const currentAmount = e.target.value;
+                  setIsEditingCurrentAmount(true);
+                  onChange(previous => ({ ...previous, currentAmount }));
+                }}
                 className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm focus:ring-2 focus:ring-blue-500 font-mono text-right"
               />
             </div>
-            <div>
-              <label className="block text-xs text-slate-600 mb-1">(2) 保留金額</label>
+            <div className={hideDetails ? 'hidden' : 'flex min-w-0 flex-col'}>
+              <label htmlFor="payment-retention" className="mb-1 flex-1 text-xs text-slate-600">(2) 保留金額</label>
               <input
+                id="payment-retention"
                 type="text"
                 placeholder="0"
                 value={data.retentionAmount}
@@ -1887,9 +2090,10 @@ export const PaymentRequestForm: React.FC<Props> = ({
                 className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm focus:ring-2 focus:ring-blue-500 font-mono text-right"
               />
             </div>
-            <div>
-              <label className="block text-xs text-slate-600 mb-1">(3) 預付款沖銷</label>
+            <div className={hideDetails ? 'hidden' : 'flex min-w-0 flex-col'}>
+              <label htmlFor="payment-advance" className="mb-1 flex-1 text-xs text-slate-600">(3) 預付款沖銷</label>
               <input
+                id="payment-advance"
                 type="text"
                 placeholder="0"
                 value={data.advanceDeduction}
@@ -1897,9 +2101,10 @@ export const PaymentRequestForm: React.FC<Props> = ({
                 className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm focus:ring-2 focus:ring-blue-500 font-mono text-right"
               />
             </div>
-            <div>
-              <label className="block text-xs text-slate-600 mb-1">(4) 罰扣（折讓金額）</label>
+            <div className={hideDetails ? 'hidden' : 'flex min-w-0 flex-col'}>
+              <label htmlFor="payment-penalty" className="mb-1 flex-1 text-xs text-slate-600">(4) 罰扣（折讓金額）</label>
               <input
+                id="payment-penalty"
                 type="text"
                 placeholder="0"
                 value={data.penaltyDiscount}
@@ -1909,20 +2114,42 @@ export const PaymentRequestForm: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="p-2.5 bg-blue-50 border border-blue-200 rounded flex items-center justify-between">
-            <span className="text-xs font-semibold text-blue-900">
-              實付金額預覽：
-            </span>
-            <span className="text-base font-bold font-mono text-blue-700">
-              NT$ {formatCurrency(payable)}
-            </span>
+          {errors.currentAmount && (
+            <p id="payment-current-amount-error" className="mb-2 text-xs text-red-700">{errors.currentAmount}</p>
+          )}
+          <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2.5">
+            <dl className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <dt className="text-sm font-semibold text-blue-900">{isHistoricalPayment ? '扣除後金額' : '本期實付金額'}{isMultiAllocation && '（全部分案合計）'}</dt>
+              <dd className="break-words font-mono text-base font-bold tabular-nums text-blue-800">
+                NT$ {formatCurrency(payable)}
+              </dd>
+            </dl>
+            {!isHistoricalPayment && <p className="mt-1 text-xs leading-relaxed text-slate-600">
+              點「預覽」可查看截至本期的累計請款與合約餘額。
+            </p>}
+            {isMultiAllocation && <p className="mt-1 text-xs text-slate-600">主分案 NT$ {formatCurrency(mainPayable)}，其他分案見下方。</p>}
           </div>
-          {errors.currentAmount && <p className="text-xs text-red-500 mt-1">{errors.currentAmount}</p>}
         </div>
+
+        <ExtraAllocationsSection
+          data={data}
+          onChange={onChange}
+          errors={errors}
+          subProjects={subProjects}
+          vendors={vendors}
+          currentYear={currentYear}
+          canLoadBudget={canLoadBudget}
+          expandedProjectForms={expandedProjectForms}
+          currentFormId={currentFormId}
+          suggestInstallment={suggestInstallment}
+          onInstallmentManual={markInstallmentManual}
+          onOverBudgetChange={setIsExtraOverBudget}
+          hideDetails={hideDetails}
+        />
       </div>
 
       {/* 區塊四：付款方式 */}
-      <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
+      <div hidden={hideDetails} className="bg-slate-50 p-4 rounded-xl border border-slate-200">
         <h3 className="text-sm font-bold text-slate-800 mb-3">付款方式</h3>
 
         <div className="space-y-3">
@@ -2159,13 +2386,13 @@ export const PaymentRequestForm: React.FC<Props> = ({
       </div>
 
       {/* 區塊五：請款說明 */}
-      <div>
+      <div hidden={hideDetails}>
         <div className="flex items-center justify-between mb-1">
           <label className="block text-sm font-semibold text-slate-700">
             請款說明（逐行輸入或按 Enter 換行）
           </label>
           <span className={`text-xs ${isOverLimit ? 'text-amber-600 font-bold' : 'text-slate-500'}`}>
-            目前：{lineCount} 行（Excel 母版建議上限 16 行）
+            目前：{lineCount} 行（{detailLineCount ? `分案明細佔 ${detailLineCount} 行，建議上限 ${descLineLimit} 行` : 'Excel 母版建議上限 16 行'}）
           </span>
         </div>
         <textarea
@@ -2180,9 +2407,9 @@ export const PaymentRequestForm: React.FC<Props> = ({
           <div className="mt-2 p-3 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2 text-amber-800 text-xs">
             <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-600" />
             <div>
-              <p className="font-bold">說明行數超出 Excel 單頁預留範圍（16 行）警告：</p>
+              <p className="font-bold">說明超過表單預留的 {descLineLimit} 行</p>
               <p>
-                為嚴格維持 Excel 列印於單張 A4 簽核格式不跑版，超出第 16 行的文字將合併折行收納於最後一列。建議您將內容精簡在 16 行以內，或產出 PDF 進行多頁完整列印。
+                Excel 會將超出的文字合併到最後一格。預覽與 PDF 只顯示前 {descLineLimit} 行。
               </p>
             </div>
           </div>

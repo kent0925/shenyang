@@ -12,24 +12,25 @@ import { BudgetItemsPanel } from './BudgetItemsPanel';
 import { SubProjectsPanel } from './SubProjectsPanel';
 export type MasterDataTab = 'projects' | 'subprojects' | 'budgets' | 'vendors';
 
+const titles: Record<MasterDataTab, string> = { projects: '專案主檔', subprojects: '分案主檔', budgets: '預算項目', vendors: '廠商主檔' };
+
 interface Props {
   activeTab: MasterDataTab;
+  databaseYears: number[];
+  onRefreshDatabaseYears: () => void;
 }
 
-export const MasterDataPanel: React.FC<Props> = ({ activeTab }) => {
+export const MasterDataPanel: React.FC<Props> = ({ activeTab, databaseYears, onRefreshDatabaseYears }) => {
   return (
     <div className="space-y-6">
-      <div className="text-xs text-slate-500 hidden sm:block">
-          {activeTab === 'projects' && '管理公司所屬專案資料與運作狀態'}
-          {activeTab === 'subprojects' && '管理主專案下的固定兩層分案資料'}
-          {activeTab === 'vendors' && '維護常用受款廠商、統編與銀行匯款帳戶'}
-          {activeTab === 'budgets' && '維護各年度專案預算編列、指定廠商與執行額度'}
-      </div>
+      <h2 className="text-lg font-bold text-slate-900">{titles[activeTab]}</h2>
 
       {activeTab === 'projects' && <ProjectsPanel />}
       {activeTab === 'subprojects' && <SubProjectsPanel />}
       {activeTab === 'vendors' && <VendorsPanel />}
-      {activeTab === 'budgets' && <BudgetItemsPanel />}
+      {activeTab === 'budgets' && (
+        <BudgetItemsPanel databaseYears={databaseYears} onRefreshDatabaseYears={onRefreshDatabaseYears} />
+      )}
     </div>
   );
 };

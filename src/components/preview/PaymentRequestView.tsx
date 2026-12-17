@@ -1,36 +1,54 @@
 import React from 'react';
 import { PaymentRequestData } from '../../models/paymentRequest';
 import { parseDateParts } from '../../utils/date';
-import { calculatePayableAmount, formatCurrency, formatPaymentBankAccount } from '../../utils/format';
+import { calculatePaymentAmounts, formatCurrency, formatPaymentBankAccount, parsePaymentAmount } from '../../utils/format';
+import { combinePaymentAllocations, hasMultipleAllocations, summarizeAllocations, type PaymentPrevious } from '../../services/paymentAllocations';
 
 interface Props {
   data: PaymentRequestData;
   id?: string;
+  previousAmounts?: PaymentPrevious;
 }
 
-export const PaymentRequestView: React.FC<Props> = ({ data, id = 'payment-request-view' }) => {
+const DETAIL_GRID = '1.5fr 1.7fr 0.55fr 1.15fr 1.15fr 1.25fr';
+
+export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmounts, id = 'payment-request-view' }) => {
+  // 合併多分案時，主表金額欄位填所有分案合計，分案明細放在請款說明區最上方。
+  const isMulti = hasMultipleAllocations(rawData);
+  const data = combinePaymentAllocations(rawData);
+  const detailRows = isMulti ? summarizeAllocations(rawData, previousAmounts) : [];
   const applyDateParts = parseDateParts(data.applyDate);
   const dueDateParts = parseDateParts(data.dueDate);
   const postDatedParts = parseDateParts(data.specialRequirements.postDatedDate);
 
-  const payable = calculatePayableAmount(
-    data.currentAmount,
-    data.retentionAmount,
-    data.advanceDeduction,
-    data.penaltyDiscount
-  );
+  const { payable } = calculatePaymentAmounts(data);
+  const cumulative = calculatePaymentAmounts(data, previousAmounts);
 
-  const contractAmt = data.contractTotal
-    ? parseFloat(String(data.contractTotal).replace(/,/g, '')) || 0
-    : 0;
-  const balanceAmt = contractAmt - payable;
+  const contractAmt = parsePaymentAmount(data.contractTotal) ?? 0;
+  const balanceAmt = contractAmt - cumulative.payable;
 
   const formattedBank = formatPaymentBankAccount(data);
   const descLines = data.description ? data.description.split('\n') : [];
   const displayLinesCount = 16;
-  const displayLines: string[] = [];
+  const detailLines: React.ReactNode[] = isMulti ? [
+    <div key="detail-head" className="grid gap-1 font-bold text-[10px]" style={{ gridTemplateColumns: DETAIL_GRID }}>
+      <span>【分案明細】分案</span><span>預算項目</span><span className="text-center">期次</span>
+      <span className="text-right">本期請款</span><span className="text-right">本期實付</span><span className="text-right">累計請款</span>
+    </div>,
+    ...detailRows.map((row, index) => (
+      <div key={`detail-${index}`} className="grid gap-1 text-[10px]" style={{ gridTemplateColumns: DETAIL_GRID }}>
+        <span className="truncate">{row.allocation.subProjectName || '—'}</span>
+        <span className="truncate">{row.allocation.budgetItemName || (data.budgetType === 'unbudgeted' ? '無預算' : '—')}</span>
+        <span className="text-center font-mono">{row.allocation.installment || '—'}</span>
+        <span className="text-right font-mono">{formatCurrency(row.current.claim) || '0'}</span>
+        <span className="text-right font-mono">{formatCurrency(row.current.payable) || '0'}</span>
+        <span className="text-right font-mono">{formatCurrency(row.cumulative.claim) || '0'}</span>
+      </div>
+    )),
+  ] : [];
+  const displayLines: React.ReactNode[] = [];
   for (let i = 0; i < displayLinesCount; i++) {
-    displayLines.push(descLines[i] || '');
+    displayLines.push(i < detailLines.length ? detailLines[i] : descLines[i - detailLines.length] || '');
   }
 
   const sr = data.specialRequirements;
@@ -207,7 +225,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data, id = 'payment-reques
             <td rowSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle">期次</td>
             {/* G11:G12 期次數值 (跨2列) */}
             <td rowSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle font-mono">
-              {data.installment || '1'}
+              {isMulti ? <span className="text-[10px]">{data.installment}</span> : data.installment || '1'}
             </td>
             <td className="border-r border-b border-black p-0.5 text-center font-bold align-middle">（1）</td>
             <td colSpan={3} className="border-r border-b border-black p-0.5 text-center font-bold align-middle">（2）</td>
@@ -252,11 +270,11 @@ export const PaymentRequestView: React.FC<Props> = ({ data, id = 'payment-reques
           {/* Row 15: 截至本期止金額列 (rs=2) */}
           <tr className="h-[27px]">
             <td colSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle text-[10px]">截至本期止</td>
-            <td rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono pr-2"></td>
-            <td colSpan={3} rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono pr-2"></td>
-            <td colSpan={2} rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono pr-2"></td>
-            <td colSpan={6} rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono pr-2"></td>
-            <td colSpan={5} rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono font-bold pr-2">-</td>
+            <td rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono pr-2">{formatCurrency(cumulative.claim)}</td>
+            <td colSpan={3} rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono pr-2">{formatCurrency(cumulative.retention)}</td>
+            <td colSpan={2} rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono pr-2">{formatCurrency(cumulative.advance)}</td>
+            <td colSpan={6} rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono pr-2">{formatCurrency(cumulative.penalty)}</td>
+            <td colSpan={5} rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono font-bold pr-2">{formatCurrency(cumulative.payable)}</td>
           </tr>
 
           {/* Row 16: 累計請款 */}
@@ -335,7 +353,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data, id = 'payment-reques
               累計實支<br/>金額
             </td>
             <td className="border-r border-b border-black p-0.5 text-right align-middle font-mono font-bold pr-2">
-              {payable ? formatCurrency(payable) : ''}
+              {formatCurrency(cumulative.payable)}
             </td>
           </tr>
 

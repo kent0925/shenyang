@@ -1,9 +1,11 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
+import { flushSync } from 'react-dom';
 import { Header } from './components/layout/Header';
 import { TabNav, FormTab, NavigationTarget } from './components/layout/TabNav';
 import { SealApprovalForm } from './components/forms/SealApprovalForm';
 import { PaymentRequestForm } from './components/forms/PaymentRequestForm';
-import { FormRecordsPanel } from './components/forms/FormRecordsPanel';
+import { FormRecordsPanel, type FormRecordsViewState } from './components/forms/FormRecordsPanel';
+import { OpenSavedFormDialog } from './components/forms/OpenSavedFormDialog';
 import { AttachmentSection } from './components/forms/AttachmentSection';
 import { useFormAttachments } from './services/useFormAttachments';
 import { ATTACHMENT_PARTIAL_FAILURE } from './services/formAttachments';
@@ -12,25 +14,31 @@ import { BillingCyclesPanel } from './components/master-data/BillingCyclesPanel'
 import { PreviewModal } from './components/preview/PreviewModal';
 import { SealApprovalView } from './components/preview/SealApprovalView';
 import { PaymentRequestView } from './components/preview/PaymentRequestView';
-import { INITIAL_SEAL_APPROVAL_DATA, SealApprovalData } from './models/sealApproval';
-import { INITIAL_PAYMENT_REQUEST_DATA, PaymentRequestData } from './models/paymentRequest';
+import { createInitialSealApprovalData, SealApprovalData } from './models/sealApproval';
+import { createInitialPaymentRequestData, PaymentRequestData } from './models/paymentRequest';
 import type { FormRecord } from './models/backend';
 import { storageService } from './services/storage';
-import { deserializeSealApproval, deserializePaymentRequest } from './services/formAdapters';
+import { deserializeSealApproval, deserializePaymentRequest, extractYearFromDate } from './services/formAdapters';
 import { generateSealApprovalExcel } from './generators/excel/sealApprovalExcel';
 import { generatePaymentRequestExcel } from './generators/excel/paymentRequestExcel';
 import { generatePdfFromElement } from './generators/pdf/pdfHelper';
 import { getSealApprovalBaseFilename, getPaymentRequestBaseFilename } from './utils/filename';
 import { validateTaxId } from './services/companyLookup';
 import { parseSafeAmount } from './services/budgetUsage';
+import { findDuplicateHistoricalClaims, hasHistoricalClaimScope, loadPaymentHistory, preparePaymentHistory } from './services/paymentHistory';
+import { rememberOpenedForm } from './services/recentForms';
+import { findDuplicateAllocationIndexes, getExtraAllocations, hasMultipleAllocations, type PaymentPrevious } from './services/paymentAllocations';
 import { validatePaymentHierarchy, PaymentValidationMode } from './services/paymentValidation';
 import { backendStorageService } from './services/backendStorage';
+import { BackendApiError } from './services/backendClient';
 import { blobToBase64, downloadBlob } from './utils/fileBlob';
+import { getDatabaseYearOptions } from './utils/date';
+import { DEFAULT_FILTER_STATE } from './utils/formRecordsFilter';
 import {
+  AlertCircle,
   Eye,
   Loader2,
   CheckCircle2,
-  PlusCircle,
 } from 'lucide-react';
 
 
@@ -41,12 +49,77 @@ interface PendingArchiveInfo {
   version: number;
 }
 
+const taipeiYear = new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'Asia/Taipei' });
+const FIRST_HISTORICAL_DATE = '1901-01-01';
+
 const MainApp: React.FC = () => {
   const [activeTab, setActiveTab] = useState<FormTab>('seal');
+  const isFormTab = activeTab === 'seal' || activeTab === 'payment';
+  const [isHistoricalPayment, setIsHistoricalPayment] = useState(false);
+  const historicalPaymentActive = activeTab === 'payment' && isHistoricalPayment;
+  const currentYear = Number(taipeiYear.format(new Date()));
+  const lastHistoricalDate = `${currentYear - 1}-12-31`;
   const [claimSection, setClaimSection] = useState<'cycle' | 'summary'>('cycle');
   const [masterSection, setMasterSection] = useState<'projects' | 'subprojects' | 'budgets' | 'vendors'>('projects');
-  const [sealData, setSealData] = useState<SealApprovalData>(INITIAL_SEAL_APPROVAL_DATA);
-  const [paymentData, setPaymentData] = useState<PaymentRequestData>(INITIAL_PAYMENT_REQUEST_DATA);
+  const [sealData, setSealData] = useState<SealApprovalData>(createInitialSealApprovalData);
+  const [paymentData, setPaymentData] = useState<PaymentRequestData>(createInitialPaymentRequestData);
+  const savedSealData = useRef(sealData);
+  const savedPaymentData = useRef(paymentData);
+  const [paymentEditorRevision, setPaymentEditorRevision] = useState(0);
+  const [historicalLookup, setHistoricalLookup] = useState<{ key: string; forms: FormRecord[] | null }>();
+  const historicalLookupRequest = useRef(0);
+  const historicalProjectId = historicalPaymentActive && hasHistoricalClaimScope(paymentData) &&
+    Boolean(paymentData.applyDate || paymentData.installment?.trim()) ? paymentData.projectId : undefined;
+  const historicalLookupKey = historicalProjectId ? `${paymentEditorRevision}:${currentYear}:${historicalProjectId}` : '';
+  const currentHistoricalLookup = historicalLookup?.key === historicalLookupKey ? historicalLookup : undefined;
+  const historicalCheckStatus = !currentHistoricalLookup ? 'checking' : currentHistoricalLookup.forms ? 'ready' : 'unavailable';
+  const historicalMatches = currentHistoricalLookup?.forms ? findDuplicateHistoricalClaims(paymentData, currentHistoricalLookup.forms) : [];
+  const historicalSaveBlocked = Boolean(historicalProjectId && (historicalCheckStatus === 'checking' || historicalMatches.length));
+
+  useEffect(() => {
+    if (!historicalProjectId) {
+      setHistoricalLookup(undefined);
+      return;
+    }
+
+    const request = ++historicalLookupRequest.current;
+    loadPaymentHistory(currentYear, historicalProjectId).then(forms => {
+      if (request === historicalLookupRequest.current) setHistoricalLookup({ key: historicalLookupKey, forms });
+    }, () => {
+      if (request === historicalLookupRequest.current) setHistoricalLookup({ key: historicalLookupKey, forms: null });
+    });
+    return () => { historicalLookupRequest.current += 1; };
+  }, [currentYear, historicalProjectId, historicalLookupKey]);
+
+  const newFormDialogRef = useRef<HTMLDialogElement>(null);
+  const [isOpenSavedForm, setIsOpenSavedForm] = useState(false);
+  const [recordsView, setRecordsView] = useState<FormRecordsViewState>(() => ({
+    selectedYear: new Date().getFullYear(),
+    selectedType: 'all',
+    filterState: DEFAULT_FILTER_STATE,
+    showAdvancedFilters: false,
+  }));
+  const [databaseYears, setDatabaseYears] = useState(() => {
+    const currentYear = new Date().getFullYear();
+    return Array.from({ length: 5 }, (_, index) => currentYear + 1 - index);
+  });
+  const [yearListRevision, setYearListRevision] = useState(0);
+  const needsDatabaseYears = isOpenSavedForm || activeTab === 'records' || (activeTab === 'master' && masterSection === 'budgets');
+
+  useEffect(() => {
+    if (!needsDatabaseYears) return;
+    let current = true;
+    backendStorageService.listDatabaseYears()
+      .then(years => {
+        if (!current || !Array.isArray(years)) return;
+        const availableYears = getDatabaseYearOptions(years);
+        if (availableYears.length) setDatabaseYears(availableYears);
+      })
+      .catch(() => {
+        // 保留上一次的年度清單，讓查詢仍可使用。
+      });
+    return () => { current = false; };
+  }, [needsDatabaseYears, yearListRevision]);
 
   // 表單後端持久化 ID 與 Version 追蹤（若有值表示為更新既有表單，若為 null 表示為建立新表單）
   const [currentSealFormId, setCurrentSealFormId] = useState<string | null>(null);
@@ -56,18 +129,53 @@ const MainApp: React.FC = () => {
   const [pendingArchive, setPendingArchive] = useState<PendingArchiveInfo | null>(null);
   const attachments = useFormAttachments();
   const [isPaymentOverBudget, setIsPaymentOverBudget] = useState(false);
+  const [previousPaymentAmounts, setPreviousPaymentAmounts] = useState<PaymentPrevious>();
+  const [installmentManuallyEdited, setInstallmentManuallyEdited] = useState(false);
 
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [showSaveValidation, setShowSaveValidation] = useState(false);
+  const [saveRequestError, setSaveRequestError] = useState<string | null>(null);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
-  const [isProcessing, setIsProcessing] = useState(false);
+  const closePreview = useCallback(() => setIsPreviewOpen(false), []);
+  const [isProcessing, setProcessingState] = useState(false);
+  const processingRef = useRef(false);
+  const setIsProcessing = (busy: boolean) => {
+    // Async callbacks from an earlier render must also respect the form lock.
+    processingRef.current = busy;
+    setProcessingState(busy);
+  };
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const footerRef = useRef<HTMLElement>(null);
+  const [footerHeight, setFooterHeight] = useState(96);
+
+  useEffect(() => {
+    const footer = footerRef.current;
+    if (!footer) return;
+    const updateHeight = () => setFooterHeight(footer.offsetHeight);
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(footer);
+    return () => observer.disconnect();
+  }, [isFormTab]);
+
+  useEffect(() => {
+    if (isProcessing || !statusMessage) return;
+    const timeout = window.setTimeout(() => setStatusMessage(null), 5000);
+    return () => window.clearTimeout(timeout);
+  }, [isProcessing, statusMessage]);
 
   const sealPdfRef = useRef<HTMLDivElement>(null);
   const paymentPdfRef = useRef<HTMLDivElement>(null);
 
+  const clearFormErrors = () => {
+    setErrors({});
+    setSaveRequestError(null);
+    setArchiveError(null);
+  };
 
   // 必填欄位驗證
-  const validateForm = (mode: PaymentValidationMode = 'read'): boolean => {
+  const validateForm = (mode: PaymentValidationMode = 'read', showSaveError = false): boolean => {
     const newErrors: Record<string, string> = {};
 
     if (activeTab === 'seal') {
@@ -78,6 +186,9 @@ const MainApp: React.FC = () => {
     } else if (activeTab === 'payment') {
       if (!paymentData.company.trim()) newErrors.company = '請選擇或填寫公司名稱';
       if (!paymentData.applyDate) newErrors.applyDate = '請選擇申請日期';
+      else if (historicalPaymentActive && (paymentData.applyDate < FIRST_HISTORICAL_DATE || paymentData.applyDate > lastHistoricalDate)) {
+        newErrors.applyDate = '請填寫本年度以前的原始申請日期';
+      }
       if (!paymentData.vendor.trim()) newErrors.vendor = '請填寫受款人／廠商';
 
       const currentAmt = parseSafeAmount(paymentData.currentAmount);
@@ -95,15 +206,31 @@ const MainApp: React.FC = () => {
         if (!paymentData.budgetItemId) {
           newErrors.budgetItemId = '請選擇預算項目';
         }
-        if (isPaymentOverBudget) {
+        if (isPaymentOverBudget && !hasMultipleAllocations(paymentData)) {
           newErrors.budgetItemId = '本次請款金額超出預算可用額度，無法儲存';
         }
       }
 
+      // 同一張單合併請款的其他分案
+      getExtraAllocations(paymentData).forEach((allocation, index) => {
+        const key = (field: string) => `extraAllocations.${index}.${field}`;
+        if (!allocation.subProjectId) newErrors[key('subProjectId')] = '請選擇分案';
+        if (isBudgeted && !allocation.budgetItemId) newErrors[key('budgetItemId')] = '請選擇預算項目';
+        if (parseSafeAmount(allocation.currentAmount) <= 0) newErrors[key('currentAmount')] = '請填寫大於 0 之有效請款金額';
+      });
+      if (findDuplicateAllocationIndexes(paymentData).length > 0) {
+        newErrors.extraAllocations = '同一張請款單內有重複的分案' + (isBudgeted ? '與預算項目' : '') + '，請改選或移除。';
+      }
+      if (isBudgeted && isPaymentOverBudget && hasMultipleAllocations(paymentData)) {
+        newErrors.extraAllocations = '有分案的請款金額超出預算可用額度，無法儲存';
+      }
+
       if (paymentData.vendorTaxId && paymentData.vendorTaxId.trim()) {
         const taxId = paymentData.vendorTaxId.trim();
-        if (taxId.length !== 8 || !validateTaxId(taxId)) {
-          newErrors.vendorTaxId = '統一編號必須為合法的 8 碼數字';
+        if (taxId.length !== 8) {
+          newErrors.vendorTaxId = '請輸入完整的 8 碼統一編號';
+        } else if (!validateTaxId(taxId)) {
+          newErrors.vendorTaxId = '統一編號檢核碼不符，請確認號碼';
         }
       }
 
@@ -131,17 +258,59 @@ const MainApp: React.FC = () => {
     }
 
     setErrors(newErrors);
+    setShowSaveValidation(showSaveError);
     return Object.keys(newErrors).length === 0;
   };
 
+  const changePaymentInstallment = useCallback((installment: string, source: 'manual' | 'automatic') => {
+    if (processingRef.current) return;
+    if (source === 'manual') {
+      setInstallmentManuallyEdited(true);
+    } else if (currentPaymentFormId || installmentManuallyEdited) {
+      return;
+    }
+    setPaymentData(data => data.installment === installment ? data : { ...data, installment });
+  }, [currentPaymentFormId, installmentManuallyEdited]);
+
+  const preparePaymentOutput = async () => {
+    setStatusMessage('正在讀取前期請款紀錄...');
+    const prepared = await preparePaymentHistory(
+      paymentData,
+      currentPaymentFormId || undefined,
+      !currentPaymentFormId && !installmentManuallyEdited
+    );
+    // PDF 直接讀取目前的 DOM，因此必須先更新期次和金額。
+    flushSync(() => {
+      setPaymentData(prepared.data);
+      setPreviousPaymentAmounts(prepared.previous);
+    });
+    return prepared;
+  };
+
   // 1. 預覽
-  const handlePreview = () => {
+  const handlePreview = async () => {
+    if (processingRef.current) return;
     if (!validateForm()) return;
-    setIsPreviewOpen(true);
+    if (activeTab === 'seal') {
+      setIsPreviewOpen(true);
+      return;
+    }
+
+    setIsProcessing(true);
+    try {
+      await preparePaymentOutput();
+      setIsPreviewOpen(true);
+    } catch {
+      alert('無法讀取前期請款紀錄，請稍後再試。');
+    } finally {
+      setStatusMessage(null);
+      setIsProcessing(false);
+    }
   };
 
   // 2. 下載 Excel
   const handleDownloadExcel = async () => {
+    if (processingRef.current) return;
     if (!validateForm()) return;
     setIsProcessing(true);
     setStatusMessage('正在產生 Excel 檔案...');
@@ -152,12 +321,12 @@ const MainApp: React.FC = () => {
         const baseName = getSealApprovalBaseFilename(sealData.subject, sealData.applyDate, sealData.types);
         downloadBlob(blob, `${baseName}.xlsm`);
       } else if (activeTab === 'payment') {
-        const blob = await generatePaymentRequestExcel(paymentData);
+        const blob = await generatePaymentRequestExcel(paymentData, previousPaymentAmounts);
         const baseName = getPaymentRequestBaseFilename(paymentData.project, paymentData.vendor, paymentData.applyDate);
         downloadBlob(blob, `${baseName}.xlsx`);
       }
       setStatusMessage('Excel 產生完成並已開始下載！');
-      setTimeout(() => setStatusMessage(null), 3000);
+
     } catch (err: any) {
       alert(`產生 Excel 失敗：${err.message || err}`);
       setStatusMessage(null);
@@ -168,6 +337,7 @@ const MainApp: React.FC = () => {
 
   // 3. 下載 PDF
   const handleDownloadPdf = async () => {
+    if (processingRef.current) return;
     if (!validateForm()) return;
     setIsProcessing(true);
     setStatusMessage('正在排版並產生 PDF...');
@@ -187,7 +357,7 @@ const MainApp: React.FC = () => {
         downloadBlob(blob, `${baseName}.pdf`);
       }
       setStatusMessage('PDF 產生完成並已開始下載！');
-      setTimeout(() => setStatusMessage(null), 3000);
+
     } catch (err: any) {
       alert(`產生 PDF 失敗：${err.message || err}`);
       setStatusMessage(null);
@@ -198,6 +368,7 @@ const MainApp: React.FC = () => {
 
   // 4. 下載 Excel + PDF
   const handleDownloadBoth = async () => {
+    if (processingRef.current) return;
     if (!validateForm()) return;
     setIsProcessing(true);
     setStatusMessage('正在連續產生 Excel 與 PDF 檔案...');
@@ -215,7 +386,8 @@ const MainApp: React.FC = () => {
         }
       } else if (activeTab === 'payment') {
         const baseName = getPaymentRequestBaseFilename(paymentData.project, paymentData.vendor, paymentData.applyDate);
-        const excelBlob = await generatePaymentRequestExcel(paymentData);
+        const { data, previous } = await preparePaymentOutput();
+        const excelBlob = await generatePaymentRequestExcel(data, previous);
         downloadBlob(excelBlob, `${baseName}.xlsx`);
 
         const el = document.getElementById('modal-payment-view') || document.getElementById('hidden-payment-view');
@@ -225,7 +397,7 @@ const MainApp: React.FC = () => {
         }
       }
       setStatusMessage('Excel 與 PDF 已全部成功下載！');
-      setTimeout(() => setStatusMessage(null), 3500);
+
     } catch (err: any) {
       alert(`連續下載失敗：${err.message || err}`);
       setStatusMessage(null);
@@ -236,32 +408,46 @@ const MainApp: React.FC = () => {
 
   // 官方主要正式動作：完成並產生表單（儲存最新 Form -> 產出雙檔 -> 同時歸檔 Google Drive -> 回寫 IDs -> 本機下載雙檔）
   const handleCompleteAndGenerate = async () => {
-    if (isProcessing) return;
+    if (processingRef.current) return;
     if ((activeTab === 'seal' || activeTab === 'payment') && attachments.pendingAttachmentRetry[activeTab]) {
       alert('尚有附件上傳失敗，請先重試或移除失敗附件。');
       return;
     }
-    if (!validateForm('write')) return;
+    setSaveRequestError(null);
+    setArchiveError(null);
+    if (!validateForm('write', true)) return;
     setIsProcessing(true);
 
     const currentFormType = activeTab as 'seal' | 'payment';
-    const currentDataJson = JSON.stringify(currentFormType === 'seal' ? sealData : paymentData);
-
-    // 檢查是否有同表單類型且內容完全未修改之 pending archive（必須綁定同版本）
-    const canReusePending = Boolean(
-      pendingArchive &&
-      pendingArchive.formType === currentFormType &&
-      pendingArchive.snapshotJson === currentDataJson &&
-      pendingArchive.formId &&
-      typeof pendingArchive.version === 'number'
-    );
-
-    let targetFormId = canReusePending && pendingArchive ? pendingArchive.formId : '';
-    let targetVersion = canReusePending && pendingArchive ? pendingArchive.version : 1;
 
     try {
+      let outputPaymentData = paymentData;
+      let previous: PaymentPrevious | undefined;
+      if (currentFormType === 'payment') {
+        try {
+          const prepared = await preparePaymentOutput();
+          outputPaymentData = prepared.data;
+          previous = prepared.previous;
+        } catch {
+          setSaveRequestError('無法讀取前期請款紀錄，請稍後再試。');
+          setStatusMessage(null);
+          return;
+        }
+      }
+
+      const currentDataJson = JSON.stringify(currentFormType === 'seal' ? sealData : outputPaymentData);
+
+      // 檢查前次歸檔重試是否仍對應同一份表單資料。
+      const retryArchive = pendingArchive &&
+        pendingArchive.formType === currentFormType &&
+        pendingArchive.snapshotJson === currentDataJson &&
+        pendingArchive.formId &&
+        typeof pendingArchive.version === 'number' ? pendingArchive : null;
+      let targetFormId = retryArchive?.formId || '';
+      let targetVersion = retryArchive?.version ?? 1;
+
       // 1. 若非有效的 pending 重試狀態，先執行表單儲存
-      if (!canReusePending) {
+      if (!retryArchive) {
         setStatusMessage('正在儲存最新表單資料...');
         try {
           if (currentFormType === 'seal') {
@@ -270,14 +456,16 @@ const MainApp: React.FC = () => {
             if (!res.id) throw new Error('儲存用印／簽呈後未取得有效表單編號');
             targetFormId = res.id;
             targetVersion = typeof res.version === 'number' ? res.version : (currentSealVersion || 1) + 1;
+            savedSealData.current = sealData;
             setCurrentSealFormId(res.id);
             setCurrentSealVersion(targetVersion);
           } else {
             const expVer = currentPaymentFormId && currentPaymentVersion ? currentPaymentVersion : undefined;
-            const res = await storageService.savePaymentRequest(paymentData, currentPaymentFormId || undefined, expVer);
+            const res = await storageService.savePaymentRequest(outputPaymentData, currentPaymentFormId || undefined, expVer);
             if (!res.id) throw new Error('儲存請款單後未取得有效表單編號');
             targetFormId = res.id;
             targetVersion = typeof res.version === 'number' ? res.version : (currentPaymentVersion || 1) + 1;
+            savedPaymentData.current = outputPaymentData;
             setCurrentPaymentFormId(res.id);
             setCurrentPaymentVersion(targetVersion);
           }
@@ -288,14 +476,11 @@ const MainApp: React.FC = () => {
             snapshotJson: currentDataJson,
             version: targetVersion,
           });
-        } catch (saveErr: any) {
+        } catch (saveErr) {
           // 初始儲存失敗：絕不宣稱表單已妥善儲存！清除 pending archive！
           setPendingArchive(null);
-          if (saveErr?.code === 'VERSION_CONFLICT' || saveErr?.message?.includes('其他使用者更新')) {
-            alert('此表單已由其他使用者更新，為避免覆蓋最新資料，請重新載入最新版本後再編輯。');
-          } else {
-            alert(`「完成並產生表單」儲存失敗：${saveErr.message || saveErr}`);
-          }
+          const message = saveErr instanceof BackendApiError ? saveErr.safeMessage : '儲存表單時發生錯誤，請稍後再試。';
+          setSaveRequestError(message);
           setStatusMessage(null);
           return;
         }
@@ -322,7 +507,7 @@ const MainApp: React.FC = () => {
         const baseName = getPaymentRequestBaseFilename(paymentData.project, paymentData.vendor, paymentData.applyDate);
         excelFileName = `${baseName}.xlsx`;
         excelMimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-        excelBlob = await generatePaymentRequestExcel(paymentData);
+        excelBlob = await generatePaymentRequestExcel(outputPaymentData, previous);
       }
 
       // 3. 使用現有 PDF generator 產生 PDF Blob
@@ -346,7 +531,7 @@ const MainApp: React.FC = () => {
       }
 
       // 4. 將兩個 Blob 轉為 raw base64
-      setStatusMessage('正在同步上傳歸檔至 Google Drive...');
+      setStatusMessage('表單已儲存，正在歸檔 Excel 與 PDF…');
       const [excelBase64, pdfBase64] = await Promise.all([
         blobToBase64(excelBlob),
         blobToBase64(pdfBlob),
@@ -376,7 +561,7 @@ const MainApp: React.FC = () => {
       downloadBlob(pdfBlob, pdfFileName);
 
       // 8. Formal archive/download are complete; attachment retry is independent.
-      setStatusMessage('正式文件已儲存，正在上傳附件…');
+      setStatusMessage('Excel 與 PDF 已歸檔，正在上傳附件…');
       try {
         const attachmentSuccess = await attachments.upload(currentFormType, targetFormId, targetVersion);
         if (!attachmentSuccess) {
@@ -390,15 +575,16 @@ const MainApp: React.FC = () => {
       }
 
       // 9. 正式完成訊息
-      setStatusMessage('表單已完成：Excel / PDF 已下載並同步歸檔至雲端');
-      setTimeout(() => setStatusMessage(null), 5000);
+      setStatusMessage('表單已儲存，Excel 與 PDF 已歸檔並開始下載。');
+
     } catch (archiveErr: any) {
       if (archiveErr?.code === 'VERSION_CONFLICT' || archiveErr?.message?.includes('其他使用者更新')) {
         setPendingArchive(null);
         alert('此表單已由其他使用者更新，為避免覆蓋最新資料，請重新載入最新版本後再編輯。');
       } else {
         // 歸檔階段非衝突失敗：因 Form Save 已成功，保留 pending 狀態供重試
-        alert(`「完成並產生表單」雲端歸檔失敗：${archiveErr.message || archiveErr}\n\n表單資料已儲存，可再次點擊「完成並產生表單」重試歸檔。`);
+        const message = archiveErr instanceof BackendApiError ? archiveErr.safeMessage : '產生或上傳檔案時發生錯誤。';
+        setArchiveError('表單已儲存，檔案歸檔未完成。' + message + '可再次點「存檔並歸檔」重試。');
       }
       setStatusMessage(null);
     } finally {
@@ -406,198 +592,304 @@ const MainApp: React.FC = () => {
     }
   };
 
-  // 0. 儲存表單至後端資料庫
-  const handleSaveForm = async () => {
-    if (!validateForm('write')) return;
+  const handleSaveHistoricalPayment = async () => {
+    if (processingRef.current || historicalSaveBlocked) return;
+    setSaveRequestError(null);
+    if (!validateForm('write', true)) return;
+    if (!historicalProjectId) return;
     setIsProcessing(true);
-    setStatusMessage('正在儲存表單至後端資料庫...');
+    setStatusMessage('正在核對原始日期與期次…');
 
     try {
-      if (activeTab === 'seal') {
-        const expVer = currentSealFormId && currentSealVersion ? currentSealVersion : undefined;
-        const res = await storageService.saveSealApproval(sealData, currentSealFormId || undefined, expVer);
-        if (res.id) {
-          const newVer = typeof res.version === 'number' ? res.version : (currentSealVersion || 1) + 1;
-          setCurrentSealFormId(res.id);
-          setCurrentSealVersion(newVer);
-          setPendingArchive({
-            formId: res.id,
-            formType: 'seal',
-            snapshotJson: JSON.stringify(sealData),
-            version: newVer,
-          });
-        }
-        setStatusMessage(currentSealFormId ? '用印／簽呈已成功更新！' : '用印／簽呈已成功儲存！');
-      } else if (activeTab === 'payment') {
-        const expVer = currentPaymentFormId && currentPaymentVersion ? currentPaymentVersion : undefined;
-        const res = await storageService.savePaymentRequest(paymentData, currentPaymentFormId || undefined, expVer);
-        if (res.id) {
-          const newVer = typeof res.version === 'number' ? res.version : (currentPaymentVersion || 1) + 1;
-          setCurrentPaymentFormId(res.id);
-          setCurrentPaymentVersion(newVer);
-          setPendingArchive({
-            formId: res.id,
-            formType: 'payment',
-            snapshotJson: JSON.stringify(paymentData),
-            version: newVer,
-          });
-        }
-        setStatusMessage(currentPaymentFormId ? '請款單已成功更新！' : '請款單已成功儲存！');
+      // 送出前再取一次紀錄，涵蓋填寫期間新增的請款。
+      historicalLookupRequest.current += 1;
+      let forms: FormRecord[];
+      try {
+        forms = await loadPaymentHistory(currentYear, historicalProjectId);
+      } catch {
+        setHistoricalLookup({ key: historicalLookupKey, forms: null });
+        setSaveRequestError('暫時無法核對請款資料，請再按「儲存補登」重試。');
+        setStatusMessage(null);
+        return;
       }
-      setTimeout(() => setStatusMessage(null), 3500);
-    } catch (err: any) {
-      if (err?.code === 'VERSION_CONFLICT' || err?.message?.includes('其他使用者更新')) {
-        alert('此表單已由其他使用者更新，為避免覆蓋最新資料，請重新載入最新版本後再編輯。');
-      } else {
-        alert(`儲存表單失敗：${err.message || err}`);
+      setHistoricalLookup({ key: historicalLookupKey, forms });
+      if (findDuplicateHistoricalClaims(paymentData, forms).length > 0) {
+        setStatusMessage(null);
+        return;
       }
+      setStatusMessage('正在補登舊年度請款…');
+      const record = await storageService.saveHistoricalPaymentRequest(paymentData);
+      const year = extractYearFromDate(paymentData.applyDate);
+      setDatabaseYears(years => getDatabaseYearOptions(years, year));
+      setYearListRevision(revision => revision + 1);
+      setRecordsView({
+        selectedYear: year,
+        selectedType: 'payment_request',
+        filterState: DEFAULT_FILTER_STATE,
+        showAdvancedFilters: false,
+        highlightedFormId: record.formId,
+      });
+      resetPaymentEditor(false);
+      clearFormErrors();
+      setActiveTab('records');
+      setStatusMessage(`已補登 ${year} 年度請款（${record.formId}）`);
+    } catch (error) {
+      setSaveRequestError(error instanceof BackendApiError ? error.safeMessage : '補登失敗，請稍後再試。');
       setStatusMessage(null);
     } finally {
       setIsProcessing(false);
     }
+  };
+
+  const resetPaymentEditor = (historical: boolean) => {
+    const initialData = createInitialPaymentRequestData();
+    if (historical) {
+      initialData.applyDate = '';
+      initialData.installment = '';
+    }
+    savedPaymentData.current = initialData;
+    setPaymentData(initialData);
+    setIsHistoricalPayment(historical);
+    setCurrentPaymentFormId(null);
+    setCurrentPaymentVersion(null);
+    setInstallmentManuallyEdited(historical);
+    setPreviousPaymentAmounts(undefined);
+    setIsPaymentOverBudget(false);
+    setPaymentEditorRevision(revision => revision + 1);
   };
 
   // 開新表單 / 清空重填
-  const handleResetForm = () => {
-    if ((activeTab === 'seal' || activeTab === 'payment') && attachments.pendingAttachmentRetry[activeTab]) {
+  const handleResetForm = (kind: 'seal' | 'payment', historical = false) => {
+    if (processingRef.current) return;
+    if (attachments.pendingAttachmentRetry[kind]) {
       alert('尚有失敗附件，請先重試或移除後再繼續。');
       return;
     }
-    if (activeTab === 'seal') {
-      if (confirm('確定要建立全新用印／簽呈表單嗎？未儲存的變更將會遺失。')) {
-        attachments.clear('seal');
-        setSealData(INITIAL_SEAL_APPROVAL_DATA);
-        setCurrentSealFormId(null);
-        setCurrentSealVersion(null);
-        setPendingArchive(null);
-        setErrors({});
-        setStatusMessage('已切換為全新用印／簽呈表單');
-        setTimeout(() => setStatusMessage(null), 2500);
-      }
-    } else if (activeTab === 'payment') {
-      if (confirm('確定要建立全新請款單表單嗎？未儲存的變更將會遺失。')) {
-        attachments.clear('payment');
-        setPaymentData(INITIAL_PAYMENT_REQUEST_DATA);
-        setCurrentPaymentFormId(null);
-        setCurrentPaymentVersion(null);
-        setPendingArchive(null);
-        setErrors({});
-        setStatusMessage('已切換為全新請款單');
-        setTimeout(() => setStatusMessage(null), 2500);
-      }
+    const label = kind === 'seal' ? '用印／簽呈表單' : historical ? '補登請款單' : '請款單';
+    const data = kind === 'seal' ? sealData : paymentData;
+    const savedData = kind === 'seal' ? savedSealData.current : savedPaymentData.current;
+    const hasUnsavedChanges = JSON.stringify(data) !== JSON.stringify(savedData) || attachments.pending[kind].length > 0;
+    const resettingSameForm = activeTab === kind && (kind === 'seal' || isHistoricalPayment === historical);
+    if ((resettingSameForm || hasUnsavedChanges) && !confirm(`確定要建立全新${label}嗎？未儲存的變更將會遺失。`)) {
+      return;
     }
+
+    attachments.clear(kind);
+    if (kind === 'seal') {
+      savedSealData.current = createInitialSealApprovalData();
+      setSealData(savedSealData.current);
+      setCurrentSealFormId(null);
+      setCurrentSealVersion(null);
+    } else {
+      resetPaymentEditor(historical);
+    }
+    setPendingArchive(current => current?.formType === kind ? null : current);
+    clearFormErrors();
+    setActiveTab(kind);
+    setStatusMessage(historical ? null : `已切換為全新${label}`);
+    newFormDialogRef.current?.close();
   };
 
-  // 從紀錄開啟用印／簽呈表單
-  const handleOpenSealForm = (record: FormRecord) => {
-    if (isProcessing) return;
-    if (attachments.pendingAttachmentRetry.seal) {
+  const handleOpenForm = (record: FormRecord, year: number): boolean => {
+    if (processingRef.current) return false;
+    const kind = record.formType === 'seal_approval' ? 'seal' : 'payment';
+    const label = kind === 'seal' ? '用印／簽呈' : '請款單';
+    if (attachments.pendingAttachmentRetry[kind]) {
       alert('尚有失敗附件，請先重試或移除後再繼續。');
-      return;
+      return false;
     }
-    if (attachments.pending.seal.length && !confirm('載入表單會清除目前待存檔或失敗附件，確定繼續？')) return;
-    try {
-      const hydrated = deserializeSealApproval(record);
-      attachments.clear('seal');
-      setSealData(hydrated);
-      setCurrentSealFormId(record.formId);
-      setCurrentSealVersion(typeof record.version === 'number' ? record.version : Number(record.version) || 1);
-      setPendingArchive(null);
-      setErrors({});
-      setActiveTab('seal');
-      setStatusMessage(`已載入用印／簽呈表單：${record.formId}`);
-      setTimeout(() => setStatusMessage(null), 3000);
-    } catch (err: any) {
-      alert(`還原用印／簽呈表單失敗：${err.message || err}`);
-    }
-  };
 
-  // 從紀錄開啟請款單表單
-  const handleOpenPaymentForm = (record: FormRecord) => {
-    if (isProcessing) return;
-    if (attachments.pendingAttachmentRetry.payment) {
-      alert('尚有失敗附件，請先重試或移除後再繼續。');
-      return;
+    const currentData = kind === 'seal' ? sealData : paymentData;
+    const savedData = kind === 'seal' ? savedSealData.current : savedPaymentData.current;
+    const pendingChanges = [];
+    if (JSON.stringify(currentData) !== JSON.stringify(savedData)) pendingChanges.push('未儲存的表單內容');
+    if (attachments.pending[kind].length) pendingChanges.push('尚未歸檔的附件');
+    if (pendingChanges.length && !confirm(`目前的${label}有${pendingChanges.join('及')}。開啟舊表單會捨棄這些變更，確定繼續？`)) {
+      return false;
     }
-    if (attachments.pending.payment.length && !confirm('載入表單會清除目前待存檔或失敗附件，確定繼續？')) return;
+
     try {
-      const hydrated = deserializePaymentRequest(record);
-      attachments.clear('payment');
-      setPaymentData(hydrated);
-      setCurrentPaymentFormId(record.formId);
-      setCurrentPaymentVersion(typeof record.version === 'number' ? record.version : Number(record.version) || 1);
-      setPendingArchive(null);
-      setErrors({});
-      setActiveTab('payment');
-      setStatusMessage(`已載入請款單表單：${record.formId}`);
-      setTimeout(() => setStatusMessage(null), 3000);
-    } catch (err: any) {
-      alert(`還原請款單失敗：${err.message || err}`);
+      const version = typeof record.version === 'number' ? record.version : Number(record.version) || 1;
+      if (kind === 'seal') {
+        const hydrated = deserializeSealApproval(record);
+        savedSealData.current = hydrated;
+        setSealData(hydrated);
+        setCurrentSealFormId(record.formId);
+        setCurrentSealVersion(version);
+      } else {
+        const hydrated = deserializePaymentRequest(record);
+        savedPaymentData.current = hydrated;
+        setPaymentData(hydrated);
+        setIsHistoricalPayment(false);
+        setCurrentPaymentFormId(record.formId);
+        setCurrentPaymentVersion(version);
+        setInstallmentManuallyEdited(false);
+        setPreviousPaymentAmounts(undefined);
+        setIsPaymentOverBudget(false);
+        setPaymentEditorRevision(revision => revision + 1);
+      }
+    } catch (error) {
+      alert(`還原${label}表單失敗：${error instanceof Error ? error.message : String(error)}`);
+      return false;
     }
+
+    attachments.clear(kind);
+    setPendingArchive(current => current?.formType === kind ? null : current);
+    clearFormErrors();
+    setActiveTab(kind);
+    setStatusMessage(`已載入${label}表單：${record.formId}`);
+    rememberOpenedForm(record, year);
+    return true;
   };
 
   // 保留底層函數供其他流程使用，避免 TS6133 警告
-  void handleSaveForm;
   void handleDownloadBoth;
+
+  const duplicateSaveError = historicalMatches.length > 0 ? '原始日期或期次已有請款紀錄，請核對欄位旁的表單編號。' : undefined;
+  const saveErrorMessage = duplicateSaveError || saveRequestError || (showSaveValidation ? Object.values(errors)[0] : undefined);
+  const canRetryAttachments = isFormTab && !historicalPaymentActive && Boolean(attachments.pendingAttachmentRetry[activeTab]?.attachments.length);
+  const canRetryArchive = !isProcessing && !archiveError && pendingArchive?.formType === activeTab;
+  const retryStatus = canRetryAttachments ? ATTACHMENT_PARTIAL_FAILURE : canRetryArchive ? '表單已儲存，檔案待歸檔。' : null;
+  const currentStatus = !isPreviewOpen && (statusMessage || retryStatus);
+  const attachmentStatus = currentStatus === ATTACHMENT_PARTIAL_FAILURE;
+  const statusContent = currentStatus && (
+    <>
+      {isProcessing ? <Loader2 aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin text-blue-600" /> : attachmentStatus ? (
+        <AlertCircle aria-hidden="true" className="h-4 w-4 shrink-0 text-amber-600" />
+      ) : <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0 text-emerald-600" />}
+      <span>{currentStatus}</span>
+    </>
+  );
+
+  const handleRetryAttachments = async (kind: 'seal' | 'payment') => {
+    if (!attachments.pendingAttachmentRetry[kind] || processingRef.current) return;
+    setIsProcessing(true);
+    setStatusMessage('正在重試附件歸檔…');
+    try {
+      const success = await attachments.retryFailed(kind);
+      setStatusMessage(success ? '附件已成功歸檔。' : ATTACHMENT_PARTIAL_FAILURE);
+    } catch {
+      setStatusMessage(ATTACHMENT_PARTIAL_FAILURE);
+    } finally { setIsProcessing(false); }
+  };
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-100">
-      <Header />
+      <Header
+        onOpenSavedForm={() => setIsOpenSavedForm(true)}
+        onOpenNewForm={() => {
+          if (processingRef.current) return;
+          if (isFormTab) handleResetForm(activeTab, historicalPaymentActive);
+          else newFormDialogRef.current?.showModal();
+        }}
+        newFormOpensDialog={!isFormTab}
+        disabled={isProcessing}
+      />
+      <dialog
+        ref={newFormDialogRef}
+        aria-labelledby="new-form-title"
+        className="no-print m-auto w-[calc(100%-1.5rem)] max-w-sm rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-slate-900/50"
+      >
+        <h2 id="new-form-title" className="text-lg font-bold">開新表單</h2>
+        <p className="mt-1 text-sm text-slate-600">選擇表單類型</p>
+        <div className="mt-4 grid grid-cols-2 gap-2">
+          <button type="button" className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-3 text-sm font-semibold text-blue-800 hover:bg-blue-100" onClick={() => handleResetForm('seal')}>
+            用印／簽呈
+          </button>
+          <button type="button" className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-3 text-sm font-semibold text-blue-800 hover:bg-blue-100" onClick={() => handleResetForm('payment')}>
+            請款單
+          </button>
+        </div>
+        <form method="dialog" className="mt-3 text-right">
+          <button type="submit" className="min-h-10 rounded-lg px-3 text-sm text-slate-600 hover:bg-slate-100">取消</button>
+        </form>
+      </dialog>
+      {isOpenSavedForm && (
+        <OpenSavedFormDialog
+          initialType={activeTab === 'seal' ? 'seal_approval' : activeTab === 'payment' ? 'payment_request' : 'all'}
+          databaseYears={databaseYears}
+          onOpenForm={handleOpenForm}
+          onDismiss={() => setIsOpenSavedForm(false)}
+        />
+      )}
 
-      <main className={`flex-1 max-w-5xl w-full mx-auto p-3 sm:p-6 ${activeTab === 'master' || activeTab === 'claims' || activeTab === 'records' ? 'mb-8' : 'mb-24 sm:mb-20'}`}>
+      <main className="flex-1 max-w-5xl w-full mx-auto p-3 sm:p-6" style={{ marginBottom: isFormTab ? footerHeight + 16 : 32 }}>
         <div className="bg-white rounded-2xl shadow-sm border border-slate-200">
           {/* 表單／主檔頁籤切換 */}
-          <TabNav activeTab={activeTab} claimSection={claimSection} masterSection={masterSection} onChange={(target: NavigationTarget) => {
-            if (isProcessing) return;
+          <TabNav activeTab={activeTab} claimSection={claimSection} historicalPayment={historicalPaymentActive} masterSection={masterSection} onChange={(target: NavigationTarget) => {
+            if (processingRef.current) return;
+            if (target.tab === 'claims') {
+              if (target.section === 'historical') {
+                if (isHistoricalPayment) setActiveTab('payment');
+                else handleResetForm('payment', true);
+                return;
+              }
+              setClaimSection(target.section);
+            }
+            if (target.tab === 'payment' && isHistoricalPayment) {
+              handleResetForm('payment');
+              return;
+            }
+            setStatusMessage(null);
             setActiveTab(target.tab);
-            if (target.tab === 'claims') setClaimSection(target.section);
             if (target.tab === 'master') setMasterSection(target.section);
-            setErrors({});
+            clearFormErrors();
           }} />
 
           {/* 表單填寫區 或 紀錄區 或 主檔管理區 */}
           <div className="p-4 sm:p-6 lg:p-8">
+            <fieldset disabled={isProcessing} className="min-w-0">
             {activeTab === 'seal' && (
               <SealApprovalForm
                 data={sealData}
                 onChange={(next) => {
-                  setSealData(next);
-                  if (pendingArchive && pendingArchive.formType === 'seal') {
-                    if (JSON.stringify(next) !== pendingArchive.snapshotJson) {
-                      setPendingArchive(null);
-                    }
-                  }
+                  if (!processingRef.current) setSealData(next);
                 }}
                 errors={errors}
               />
             )}
             {activeTab === 'payment' && (
-              <PaymentRequestForm
-                data={paymentData}
-                onChange={(next) => {
-                  setPaymentData(next);
-                  if (pendingArchive && pendingArchive.formType === 'payment') {
-                    if (JSON.stringify(next) !== pendingArchive.snapshotJson) {
-                      setPendingArchive(null);
-                    }
-                  }
-                }}
-                errors={errors}
-                currentFormId={currentPaymentFormId || undefined}
-                onOverBudgetChange={setIsPaymentOverBudget}
-              />
+              <>
+                {historicalPaymentActive && (
+                  <div className="mb-5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3">
+                    <h2 className="text-base font-bold text-slate-900">補登舊年度請款</h2>
+                    <p className="mt-1 text-sm text-slate-700">系統會依原始申請日期將紀錄存入對應年度。</p>
+                  </div>
+                )}
+                <PaymentRequestForm
+                  key={paymentEditorRevision}
+                  data={paymentData}
+                  onChange={(next) => {
+                    if (!processingRef.current) setPaymentData(next);
+                  }}
+                  errors={errors}
+                  currentFormId={currentPaymentFormId || undefined}
+                  historicalDateRange={historicalPaymentActive ? { min: FIRST_HISTORICAL_DATE, max: lastHistoricalDate } : undefined}
+                  historicalClaimCheck={historicalProjectId ? { status: historicalCheckStatus, matches: historicalMatches } : undefined}
+                  installmentManuallyEdited={installmentManuallyEdited}
+                  onInstallmentChange={changePaymentInstallment}
+                  onOverBudgetChange={setIsPaymentOverBudget}
+                />
+              </>
             )}
             {activeTab === 'records' && (
               <FormRecordsPanel
-                onOpenSealForm={handleOpenSealForm}
-                onOpenPaymentForm={handleOpenPaymentForm}
+                onOpenForm={handleOpenForm}
+                databaseYears={databaseYears}
+                viewState={recordsView}
+                setViewState={setRecordsView}
               />
             )}
             {activeTab === 'claims' && <BillingCyclesPanel focusSection={claimSection} />}
             {activeTab === 'master' && (
-              <MasterDataPanel activeTab={masterSection} />
+              <MasterDataPanel
+                activeTab={masterSection}
+                databaseYears={databaseYears}
+                onRefreshDatabaseYears={() => setYearListRevision(revision => revision + 1)}
+              />
             )}
-            {(activeTab === 'seal' || activeTab === 'payment') && <AttachmentSection
+            </fieldset>
+            {isFormTab && !historicalPaymentActive && <AttachmentSection
               key={`${activeTab}-${activeTab === 'seal' ? currentSealFormId : currentPaymentFormId}`}
               formId={activeTab === 'seal' ? currentSealFormId : currentPaymentFormId}
               version={activeTab === 'seal' ? currentSealVersion : currentPaymentVersion}
@@ -605,43 +897,46 @@ const MainApp: React.FC = () => {
               date={activeTab === 'payment' ? paymentData.applyDate : sealData.applyDate}
               pending={attachments.pending[activeTab]} onChange={items => attachments.change(activeTab, items)}
               onDiscardFailed={async id => {
-                if (isProcessing) return;
+                if (processingRef.current) return;
                 setIsProcessing(true);
-                try { await attachments.discardFailedAttachment(activeTab, id); }
+                try {
+                  await attachments.discardFailedAttachment(activeTab, id);
+                  setStatusMessage(message => message === ATTACHMENT_PARTIAL_FAILURE ? null : message);
+                }
                 finally { setIsProcessing(false); }
               }}
               retry={attachments.pendingAttachmentRetry[activeTab]} busy={isProcessing} refresh={attachments.refresh}
-              onRetry={async () => {
-                const retry = attachments.pendingAttachmentRetry[activeTab];
-                if (!retry || isProcessing) return;
-                setIsProcessing(true);
-                try {
-                  const success = await attachments.retryFailed(activeTab);
-                  setStatusMessage(success ? '附件已成功歸檔。' : ATTACHMENT_PARTIAL_FAILURE);
-                } finally { setIsProcessing(false); }
-              }}
             />}
           </div>
         </div>
       </main>
 
-      {/* 狀態浮動提示 */}
-      {statusMessage && (
-        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-40 bg-slate-900 text-white px-5 py-2.5 rounded-full shadow-lg flex items-center gap-2 text-sm">
-          {isProcessing ? (
-            <Loader2 className="w-4 h-4 animate-spin text-blue-400" />
-          ) : (
-            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-          )}
-          <span>{statusMessage}</span>
+      {!isFormTab && statusContent && (
+        <div role="status" className="no-print fixed inset-x-3 bottom-4 z-40 mx-auto flex w-fit max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-800 shadow-lg">
+          {statusContent}
         </div>
       )}
 
       {/* 底部固定操作欄 (ActionBar：僅在表單填寫分頁顯示) */}
-      {(activeTab === 'seal' || activeTab === 'payment') && (
-        <footer className="fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 py-2.5 sm:py-3 px-3 sm:px-6 shadow-lg">
+      {isFormTab && (
+        <footer ref={footerRef} className="fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 py-2.5 sm:py-3 px-3 sm:px-6 shadow-lg">
+          {(statusContent || canRetryAttachments) && (
+            <div className={`mx-auto mb-2 flex max-w-5xl flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg px-3 py-2 text-sm ${attachmentStatus ? 'bg-amber-50 text-amber-900' : 'bg-slate-50 text-slate-700'}`}>
+              <div role="status" className="flex items-center gap-2">{statusContent}</div>
+              {canRetryAttachments && (
+                <button type="button" disabled={isProcessing} onClick={() => void handleRetryAttachments(activeTab)}
+                  className="min-h-8 rounded-md px-2 font-semibold text-blue-800 underline disabled:opacity-50">重試附件</button>
+              )}
+            </div>
+          )}
+          {archiveError && <p role="alert" className="mx-auto mb-2 max-w-5xl rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{archiveError}</p>}
+          {saveErrorMessage && (
+            <p role="alert" className="max-w-5xl mx-auto mb-2 px-3 py-2 rounded-lg bg-red-50 text-red-800 text-sm">
+              <strong className="mr-2">無法存檔</strong>{saveErrorMessage}
+            </p>
+          )}
           <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2.5 sm:gap-3">
-            {/* 狀態資訊與開新表單 */}
+            {/* 表單狀態 */}
             <div className="w-full sm:w-auto flex items-center justify-between sm:justify-start gap-2 text-xs text-slate-600">
               <div className="truncate">
                 {activeTab === 'seal' ? (
@@ -652,6 +947,8 @@ const MainApp: React.FC = () => {
                   ) : (
                     <span className="text-slate-500 font-medium">全新用印／簽呈表單</span>
                   )
+                ) : historicalPaymentActive ? (
+                  <span className="font-medium text-slate-700">舊年度請款</span>
                 ) : (
                   currentPaymentFormId ? (
                     <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-md font-mono text-xs">
@@ -662,35 +959,24 @@ const MainApp: React.FC = () => {
                   )
                 )}
               </div>
-
-              {/* 開新表單按鈕 */}
-              <button
-                type="button"
-                onClick={handleResetForm}
-                disabled={isProcessing}
-                className="inline-flex items-center gap-1 text-slate-600 hover:text-blue-600 px-2 py-1 rounded-md hover:bg-slate-100 transition underline disabled:opacity-50 flex-shrink-0"
-              >
-                <PlusCircle className="w-3.5 h-3.5" />
-                <span>開新表單</span>
-              </button>
             </div>
 
             {/* 操作按鈕群：Desktop 單列，Mobile 並排兩顆按鈕 */}
-            <div className="w-full sm:w-auto grid grid-cols-2 sm:flex sm:items-center gap-2 sm:gap-3">
+            <div className={`w-full sm:w-auto grid ${historicalPaymentActive ? 'grid-cols-1' : 'grid-cols-2'} sm:flex sm:items-center gap-2 sm:gap-3`}>
               {/* 主要操作：存檔（完整執行 handleCompleteAndGenerate 流程） */}
               <button
                 type="button"
-                onClick={handleCompleteAndGenerate}
-                disabled={isProcessing}
+                onClick={historicalPaymentActive ? handleSaveHistoricalPayment : handleCompleteAndGenerate}
+                disabled={isProcessing || historicalSaveBlocked}
                 className="flex items-center justify-center gap-1.5 px-5 py-2.5 sm:py-2 bg-gradient-to-r from-blue-700 to-indigo-700 hover:from-blue-800 hover:to-indigo-800 text-white rounded-xl text-sm font-bold transition shadow-md active:scale-95 disabled:opacity-50 min-h-[42px]"
-                title="儲存最新表單、產生 Excel/XLSM 及 PDF、同步歸檔至 Google Drive 並於本機下載"
+                title={historicalPaymentActive ? undefined : '儲存最新表單、產生 Excel/XLSM 及 PDF、同步歸檔至 Google Drive 並於本機下載'}
               >
                 <CheckCircle2 className="w-4 h-4 text-emerald-300" />
-                <span>存檔</span>
+                <span>{historicalPaymentActive ? '儲存補登' : '存檔並歸檔'}</span>
               </button>
 
               {/* 次要操作：預覽 */}
-              <button
+              {!historicalPaymentActive && <button
                 type="button"
                 onClick={handlePreview}
                 disabled={isProcessing}
@@ -698,7 +984,7 @@ const MainApp: React.FC = () => {
               >
                 <Eye className="w-4 h-4 text-slate-600" />
                 <span>預覽</span>
-              </button>
+              </button>}
             </div>
           </div>
         </footer>
@@ -707,21 +993,24 @@ const MainApp: React.FC = () => {
       {/* 彈窗預覽 */}
       <PreviewModal
         isOpen={isPreviewOpen}
-        onClose={() => setIsPreviewOpen(false)}
+        onClose={closePreview}
+        busy={isProcessing}
+        message={statusMessage}
         type={activeTab === 'payment' ? 'payment' : 'seal'}
         sealData={sealData}
         paymentData={paymentData}
+        previousPaymentAmounts={previousPaymentAmounts}
         onDownloadExcel={handleDownloadExcel}
         onDownloadPdf={handleDownloadPdf}
       />
 
       {/* 背景隱藏列印容器（用於產生高品質 PDF，不干擾畫面） */}
-      <div className="fixed left-0 top-0 w-[820px] bg-white pointer-events-none opacity-0 -z-50">
+      <div className="no-print pointer-events-none fixed left-0 top-0 -z-50 w-[820px] bg-white opacity-0">
         <div ref={sealPdfRef}>
           <SealApprovalView data={sealData} id="hidden-seal-view" />
         </div>
         <div ref={paymentPdfRef}>
-          <PaymentRequestView data={paymentData} id="hidden-payment-view" />
+          <PaymentRequestView data={paymentData} previousAmounts={previousPaymentAmounts} id="hidden-payment-view" />
         </div>
       </div>
     </div>

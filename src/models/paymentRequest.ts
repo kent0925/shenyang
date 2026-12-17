@@ -1,3 +1,5 @@
+import { formatLocalDate } from '../utils/date';
+
 export interface BankAccountInfo {
   type: 'code' | 'name';    // 銀行代碼或銀行全名二擇一
   bankCode: string;         // 銀行代碼（如 007）
@@ -17,6 +19,39 @@ export interface SpecialRequirements {
   offsetBorrowing: boolean; // 請沖銷借支款
   chequeTimingMode?: 'immediate' | 'days' | 'date'; // 遠期支票兌現條件三選一：即期 / 天數 / 指定兌現日期
   chequeDays?: number;      // 遠期支票天數（正整數）
+}
+
+/**
+ * 同一張請款單中「主分案以外」的其他分案明細。
+ * 主分案沿用 PaymentRequestData 頂層欄位（subProjectId、budgetItemId、installment、金額…），
+ * 每個額外分案各自計算期次、累計與預算餘額。
+ */
+export interface PaymentAllocation {
+  subProjectId: string;
+  subProjectName: string;
+  budgetItemId: string;
+  budgetItemName: string;
+  contractTotal: string;    // 合約/預算金額（選預算項目時自動帶入）
+  installment: string;
+  currentAmount: string;    // (1) 請款/驗收/預付額
+  retentionAmount: string;  // (2) 保留金額
+  advanceDeduction: string; // (3) 預付款沖銷
+  penaltyDiscount: string;  // (4) 罰扣
+}
+
+export function createEmptyPaymentAllocation(): PaymentAllocation {
+  return {
+    subProjectId: '',
+    subProjectName: '',
+    budgetItemId: '',
+    budgetItemName: '',
+    contractTotal: '',
+    installment: '1',
+    currentAmount: '',
+    retentionAmount: '',
+    advanceDeduction: '',
+    penaltyDiscount: '',
+  };
 }
 
 export interface PaymentRequestData {
@@ -62,57 +97,63 @@ export interface PaymentRequestData {
   
   specialRequirements: SpecialRequirements; // 特殊要求
   description: string;      // 請款說明（以換行分隔，最多建議16行）
+
+  extraAllocations?: PaymentAllocation[]; // 同一張單合併請款的其他分案（空或未定義＝單一分案）
 }
 
-export const INITIAL_PAYMENT_REQUEST_DATA: PaymentRequestData = {
-  company: '昇陽開發實業股份有限公司',
-  applyDate: new Date().toISOString().split('T')[0],
-  projectId: '',
-  subProjectId: '',
-  subProjectName: '',
-  vendorId: '',
-  budgetType: 'budgeted',
-  budgetItemId: '',
-  budgetItemName: '',
-  project: '',
-  requisitionNumber: '',
-  vendor: '',
-  vendorTaxId: '',
-  department: '',
-  contractNumber: '',
-  bankAccount: {
-    type: 'code',
+export function createInitialPaymentRequestData(): PaymentRequestData {
+  return {
+    company: '昇陽開發實業股份有限公司',
+    applyDate: formatLocalDate(),
+    projectId: '',
+    subProjectId: '',
+    subProjectName: '',
+    vendorId: '',
+    budgetType: 'budgeted',
+    budgetItemId: '',
+    budgetItemName: '',
+    project: '',
+    requisitionNumber: '',
+    vendor: '',
+    vendorTaxId: '',
+    department: '',
+    contractNumber: '',
+    bankAccount: {
+      type: 'code',
+      bankCode: '',
+      bankName: '',
+      branch: '',
+      accountName: '',
+      accountNumber: '',
+    },
     bankCode: '',
     bankName: '',
-    branch: '',
+    branchCode: '',
+    branchName: '',
     accountName: '',
     accountNumber: '',
-  },
-  bankCode: '',
-  bankName: '',
-  branchCode: '',
-  branchName: '',
-  accountName: '',
-  accountNumber: '',
-  accountNameSameAsVendor: true,
-  expenseNature: '',
-  contractTotal: '',
-  dueDate: '',
-  installment: '1',
-  currentAmount: '',
-  retentionAmount: '',
-  advanceDeduction: '',
-  penaltyDiscount: '',
-  specialRequirements: {
-    noCross: false,
-    noEndorse: false,
-    cashiersCheck: false,
-    postDatedCheck: false,
-    postDatedDate: '',
-    wireTransfer: true,
-    offsetBorrowing: false,
-    chequeTimingMode: undefined,
-    chequeDays: undefined,
-  },
-  description: '',
-};
+    accountNameSameAsVendor: true,
+    expenseNature: '',
+    contractTotal: '',
+    dueDate: '',
+    installment: '1',
+    currentAmount: '',
+    retentionAmount: '',
+    advanceDeduction: '',
+    penaltyDiscount: '',
+    specialRequirements: {
+      noCross: false,
+      noEndorse: false,
+      cashiersCheck: false,
+      postDatedCheck: false,
+      postDatedDate: '',
+      wireTransfer: true,
+      offsetBorrowing: false,
+      chequeTimingMode: undefined,
+      chequeDays: undefined,
+    },
+    description: '',
+  };
+}
+
+export const INITIAL_PAYMENT_REQUEST_DATA = createInitialPaymentRequestData();

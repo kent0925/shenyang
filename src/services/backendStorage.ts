@@ -7,6 +7,7 @@
  */
 
 import { backendClient } from './backendClient';
+import { restoreStoredTaxId } from './companyLookup';
 import type {
   Project,
   SaveProjectPayload,
@@ -46,6 +47,10 @@ export class BackendStorageService {
     return backendClient.request<BackendHealthData>('health');
   }
 
+  async listDatabaseYears(): Promise<number[]> {
+    return backendClient.request<number[]>('listDatabaseYears');
+  }
+
   /**
    * 取得專案主檔列表
    */
@@ -72,7 +77,8 @@ export class BackendStorageService {
    * 取得廠商主檔列表
    */
   async listVendors(): Promise<Vendor[]> {
-    return backendClient.request<Vendor[]>('listVendors');
+    const vendors = await backendClient.request<Vendor[]>('listVendors');
+    return vendors.map(vendor => ({ ...vendor, taxId: restoreStoredTaxId(vendor.taxId) }));
   }
 
   /**

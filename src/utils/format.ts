@@ -82,6 +82,32 @@ export function formatPaymentBankAccount(data: PaymentRequestData): string {
   return formatBankAccount(data.bankAccount, data);
 }
 
+export interface PaymentAmounts {
+  claim: number;
+  retention: number;
+  advance: number;
+  penalty: number;
+}
+
+export function parsePaymentAmount(value: string | number | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  const cleaned = String(value).replace(/,/g, '').trim();
+  if (!cleaned) return null;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function calculatePaymentAmounts(
+  data: Pick<PaymentRequestData, 'currentAmount' | 'retentionAmount' | 'advanceDeduction' | 'penaltyDiscount'>,
+  previous?: PaymentAmounts
+): PaymentAmounts & { payable: number } {
+  const claim = (parsePaymentAmount(data.currentAmount) ?? 0) + (previous?.claim ?? 0);
+  const retention = (parsePaymentAmount(data.retentionAmount) ?? 0) + (previous?.retention ?? 0);
+  const advance = (parsePaymentAmount(data.advanceDeduction) ?? 0) + (previous?.advance ?? 0);
+  const penalty = (parsePaymentAmount(data.penaltyDiscount) ?? 0) + (previous?.penalty ?? 0);
+  return { claim, retention, advance, penalty, payable: claim - retention - advance - penalty };
+}
+
 /**
  * 計算請款單實付金額（前端預覽計算用，Excel 內仍維持原生公式）
  * 公式：(1)請款 - (2)保留 - (3)預付沖銷 - (4)罰扣折讓
@@ -92,16 +118,14 @@ export function calculatePayableAmount(
   advance: string,
   penalty: string
 ): number {
-  const c = parseFloat(current.replace(/,/g, '')) || 0;
-  const r = parseFloat(retention.replace(/,/g, '')) || 0;
-  const a = parseFloat(advance.replace(/,/g, '')) || 0;
-  const p = parseFloat(penalty.replace(/,/g, '')) || 0;
-  return c - r - a - p;
+  return calculatePaymentAmounts({
+    currentAmount: current,
+    retentionAmount: retention,
+    advanceDeduction: advance,
+    penaltyDiscount: penalty,
+  }).payable;
 }
 
 export function formatCurrency(val: number | string): string {
-  if (val === '' || val === null || val === undefined) return '';
-  const num = typeof val === 'string' ? parseFloat(val.replace(/,/g, '')) : val;
-  if (isNaN(num)) return '';
-  return num.toLocaleString('zh-TW');
+  return parsePaymentAmount(val)?.toLocaleString('zh-TW') ?? '';
 }

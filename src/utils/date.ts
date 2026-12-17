@@ -8,6 +8,17 @@ export interface DateParts {
   day: number;
 }
 
+/** Date inputs use the user's local calendar date, rather than UTC. */
+export function formatLocalDate(date = new Date()): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+export function getDatabaseYearOptions(years: number[], ...additionalYears: number[]): number[] {
+  return [...new Set([...years, ...additionalYears])]
+    .filter(year => Number.isInteger(year) && year >= 1900 && year <= 2100)
+    .sort((a, b) => b - a);
+}
+
 export function parseDateParts(dateStr: string): DateParts | null {
   if (!dateStr) return null;
   const parts = dateStr.split('-');

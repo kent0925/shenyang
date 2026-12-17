@@ -84,7 +84,7 @@ var SCHEMAS = {
     columns: [
       { key: 'vendorId', label: '廠商編號', type: 'text' },
       { key: 'vendorName', label: '廠商名稱', type: 'text' },
-      { key: 'taxId', label: '統一編號', type: 'text' },
+      { key: 'taxId', label: '統一編號', type: 'taxId' },
       { key: 'entityType', label: '登記類型', type: 'text' },
       { key: 'bankCode', label: '金融機構代碼', type: 'text' },
       { key: 'bankName', label: '金融機構名稱', type: 'text' },
@@ -190,7 +190,7 @@ var SCHEMAS = {
       { key: 'subProjectName', label: '分案名稱', type: 'text' },
       { key: 'vendorId', label: '廠商編號', type: 'text' },
       { key: 'vendorName', label: '廠商名稱', type: 'text' },
-      { key: 'vendorTaxId', label: '廠商統一編號', type: 'text' },
+      { key: 'vendorTaxId', label: '廠商統一編號', type: 'taxId' },
       { key: 'budgetType', label: '預算類型', type: 'text' },
       { key: 'budgetItemId', label: '預算項目編號', type: 'text' },
       { key: 'amount', label: '金額', type: 'number' },
@@ -224,7 +224,7 @@ var SCHEMAS = {
       { key: 'subProjectName', label: '分案名稱', type: 'text' },
       { key: 'vendorId', label: '廠商編號', type: 'text' },
       { key: 'vendorName', label: '廠商名稱', type: 'text' },
-      { key: 'vendorTaxId', label: '廠商統一編號', type: 'text' },
+      { key: 'vendorTaxId', label: '廠商統一編號', type: 'taxId' },
       { key: 'budgetType', label: '預算類型', type: 'text' },
       { key: 'budgetItemId', label: '預算項目編號', type: 'text' },
       { key: 'itemName', label: '項目名稱', type: 'text' },
@@ -338,12 +338,20 @@ function rowToObject(sheetName, rowValues) {
   }
   var obj = {};
   schema.columns.forEach(function (col, idx) {
-    obj[col.key] = (values && values[idx] !== undefined) ? values[idx] : null;
+    var value = values[idx] === undefined ? null : values[idx];
+    obj[col.key] = col.type === 'taxId' ? normalizeStoredTaxId(value) : value;
   });
   if (sheetName === '請款週期規則' && (obj.cutoffDay === null || obj.cutoffDay === '' || obj.cutoffDay === undefined)) {
-    obj.cutoffDay = 25;
+    obj.cutoffDay = 20;
   }
   return obj;
+}
+
+// Google Sheets may return older tax IDs as numbers with the leading zeros missing.
+function normalizeStoredTaxId(value) {
+  var taxId = value === null || value === undefined ? '' : String(value).trim();
+  var digits = taxId.match(/^'?(\d{1,8})$/);
+  return digits ? digits[1].padStart(8, '0') : taxId;
 }
 
 /**
@@ -359,6 +367,11 @@ function objectToRow(sheetName, obj) {
   }
   return schema.columns.map(function (col) {
     var val = (obj && obj[col.key] !== undefined) ? obj[col.key] : '';
+    if (col.type === 'taxId') {
+      var taxId = normalizeStoredTaxId(val);
+      // Sheets treats the apostrophe as a text marker even on unformatted rows.
+      return /^\d{8}$/.test(taxId) ? "'" + taxId : taxId;
+    }
     // 若為文字型別且值非空，確保轉為字串
     if (col.type === 'text' && val !== null && val !== undefined) {
       return String(val);

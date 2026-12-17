@@ -9,6 +9,7 @@ class MockSheet {
     this.rows = []; // 2D array
     this.frozenRows = 0;
     this.columnFormats = {}; // colIndex -> format string
+    this.coerceTaxIdColumns = new Set();
     this.maxRows = 100;
   }
 
@@ -52,7 +53,7 @@ class MockSheet {
           }
           for (let c = 0; c < numCols; c++) {
             const targetColIdx = col - 1 + c;
-            sheet.rows[targetRowIdx][targetColIdx] = values[r][c];
+            sheet.rows[targetRowIdx][targetColIdx] = sheet.parseCellValue(values[r][c], targetColIdx + 1);
           }
         }
       },
@@ -89,7 +90,15 @@ class MockSheet {
   }
 
   appendRow(rowValues) {
-    this.rows.push([...rowValues]);
+    this.rows.push(rowValues.map((value, index) => this.parseCellValue(value, index + 1)));
+  }
+
+  parseCellValue(value, column) {
+    if (typeof value !== 'string') return value;
+    if (value.startsWith("'")) return value.slice(1);
+    // Opt-in so tests can reproduce Sheets parsing numeric-looking tax IDs.
+    if (this.coerceTaxIdColumns.has(column) && /^\d+$/.test(value)) return Number(value);
+    return value;
   }
 }
 

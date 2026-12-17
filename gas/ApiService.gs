@@ -313,7 +313,7 @@ function handleSaveVendor(payload) {
   var vendorId = payload.vendorId ? String(payload.vendorId).trim() : '';
 
   // 確保文字欄位維持字串型態，避免 007 變成 7
-  var cleanTaxId = payload.taxId !== undefined && payload.taxId !== null ? String(payload.taxId) : '';
+  var cleanTaxId = normalizeStoredTaxId(payload.taxId);
   var cleanBankCode = payload.bankCode !== undefined && payload.bankCode !== null ? String(payload.bankCode) : '';
   var cleanBranchCode = payload.branchCode !== undefined && payload.branchCode !== null ? String(payload.branchCode) : '';
   var cleanAccountNumber = payload.accountNumber !== undefined && payload.accountNumber !== null ? String(payload.accountNumber) : '';
@@ -426,7 +426,7 @@ function handleListBudgetItems(payload) {
   var subProjectId = (payload && payload.subProjectId) ? String(payload.subProjectId).trim() : '';
 
   // 純讀取 API：不得建立年度資料庫，若不存在直接回傳空陣列
-  var yearSs = getYearDatabase(year);
+  var yearSs = getYearDatabase(year, true);
   if (!yearSs) return [];
 
   var sheet = yearSs.getSheetByName(SHEETS.BUDGET_ITEMS);
@@ -588,10 +588,17 @@ function listConfiguredYears(masterSs) {
   var yearSheet = masterSs.getSheetByName(SHEETS.YEAR_CONFIG);
   if (!yearSheet || yearSheet.getLastRow() <= 1) return years;
   yearSheet.getRange(2, 1, yearSheet.getLastRow() - 1, SCHEMAS[SHEETS.YEAR_CONFIG].columns.length).getValues().forEach(function (row) {
-    var config = rowToObject(SHEETS.YEAR_CONFIG, row); var year = Number(config.year);
-    if (year && years.indexOf(year) === -1) years.push(year);
+    var config = rowToObject(SHEETS.YEAR_CONFIG, row);
+    var year = Number(config.year);
+    if (year && String(config.spreadsheetId || '').trim() && years.indexOf(year) === -1) years.push(year);
   });
   return years;
+}
+
+function handleListDatabaseYears() {
+  return listConfiguredYears(openMasterDatabaseFast()).filter(function (year) {
+    return Number.isInteger(year) && year >= 1900 && year <= 2100;
+  }).sort(function (a, b) { return b - a; });
 }
 
 function findActiveBudgetItemsForSubProject(masterSs, subProjectId) {
@@ -618,8 +625,8 @@ function parseIsoDate(iso) {
 }
 
 function validateBillingRuleInput(payload) {
-  var cutoff = Number(payload.cutoffDay !== undefined && payload.cutoffDay !== null ? payload.cutoffDay : 25);
-  var submission = Number(payload.submissionDay !== undefined && payload.submissionDay !== null ? payload.submissionDay : 25);
+  var cutoff = Number(payload.cutoffDay !== undefined && payload.cutoffDay !== null ? payload.cutoffDay : 20);
+  var submission = Number(payload.submissionDay !== undefined && payload.submissionDay !== null ? payload.submissionDay : 20);
   var paymentOffset = Number(payload.paymentMonthOffset !== undefined && payload.paymentMonthOffset !== null ? payload.paymentMonthOffset : 1);
   var paymentDay = Number(payload.paymentDay !== undefined && payload.paymentDay !== null ? payload.paymentDay : 15);
   var effectiveFrom = toIsoDate(payload.effectiveFrom);
@@ -645,7 +652,7 @@ function ensureDefaultBillingRule(masterSs) {
   var rules = listBillingCycleRulesInternal(masterSs);
   if (rules.length) return rules;
   var sheet = masterSs.getSheetByName(SHEETS.BILLING_CYCLE_RULES);
-  var rule = { ruleId: 'BCR-DEFAULT', effectiveFrom: '1970-01-01', cutoffDay: 25, submissionDay: 25, paymentMonthOffset: 1, paymentDay: 15, createdAt: getCurrentTimestamp(), updatedAt: getCurrentTimestamp() };
+  var rule = { ruleId: 'BCR-DEFAULT', effectiveFrom: '1970-01-01', cutoffDay: 20, submissionDay: 20, paymentMonthOffset: 1, paymentDay: 15, createdAt: getCurrentTimestamp(), updatedAt: getCurrentTimestamp() };
   sheet.appendRow(objectToRow(SHEETS.BILLING_CYCLE_RULES, rule));
   return [rule];
 }
@@ -653,8 +660,8 @@ function ensureDefaultBillingRule(masterSs) {
 function calculateBillingPeriodSnapshot(claimDate, rule) {
   var date = parseIsoDate(toIsoDate(claimDate));
   if (!date) throw createApiError('VALIDATION_ERROR', '請款日期必須為合法日期');
-  var cutoff = (rule && rule.cutoffDay !== undefined && rule.cutoffDay !== null && !isNaN(Number(rule.cutoffDay))) ? Number(rule.cutoffDay) : 25;
-  var submission = (rule && rule.submissionDay !== undefined && rule.submissionDay !== null && !isNaN(Number(rule.submissionDay))) ? Number(rule.submissionDay) : 25;
+  var cutoff = (rule && rule.cutoffDay !== undefined && rule.cutoffDay !== null && !isNaN(Number(rule.cutoffDay))) ? Number(rule.cutoffDay) : 20;
+  var submission = (rule && rule.submissionDay !== undefined && rule.submissionDay !== null && !isNaN(Number(rule.submissionDay))) ? Number(rule.submissionDay) : 20;
   var paymentOffset = (rule && rule.paymentMonthOffset !== undefined && rule.paymentMonthOffset !== null && !isNaN(Number(rule.paymentMonthOffset))) ? Number(rule.paymentMonthOffset) : 1;
   var paymentD = (rule && rule.paymentDay !== undefined && rule.paymentDay !== null && !isNaN(Number(rule.paymentDay))) ? Number(rule.paymentDay) : 15;
 
@@ -787,34 +794,31 @@ function handleSaveBillingCycleRule(payload) {
 function aggregateBillingPeriodData(period, masterSs) {
   var pStartYear = Number(String(period.periodStart).slice(0, 4));
   var pEndYear = Number(String(period.periodEnd).slice(0, 4));
-  var candidateYears = [pStartYear, pEndYear];
+  var candidateYears = pStartYear === pEndYear ? [pStartYear] : [pStartYear, pEndYear];
   listConfiguredYears(masterSs).forEach(function (y) {
     if (candidateYears.indexOf(y) === -1) candidateYears.push(y);
   });
 
   var periodForms = [];
-  candidateYears.forEach(function (year) {
-    var ss = getYearDatabase(year);
-    if (!ss) return;
-    var formSheet = ss.getSheetByName(SHEETS.FORMS);
-    if (!formSheet || formSheet.getLastRow() <= 1) return;
-    var rows = formSheet.getRange(2, 1, formSheet.getLastRow() - 1, SCHEMAS[SHEETS.FORMS].columns.length).getValues();
-    rows.forEach(function (r) {
-      var f = rowToObject(SHEETS.FORMS, r);
-      normalizeFormSnapshot(f);
-      if (f.formType !== 'payment_request') return;
-      if (String(f.billingPeriodId || '') === String(period.billingPeriodId) || String(f.claimPeriodKey || '') === String(period.claimPeriodKey)) {
-        var exists = periodForms.some(function (item) { return item.formId === f.formId; });
-        if (!exists) periodForms.push(f);
-      }
-    });
-  });
-
-  // 讀取付款紀錄補齊實際付款日
   var paymentMap = {};
   candidateYears.forEach(function (year) {
-    var ss = getYearDatabase(year);
+    var ss = getYearDatabase(year, true);
     if (!ss) return;
+    var formSheet = ss.getSheetByName(SHEETS.FORMS);
+    if (formSheet && formSheet.getLastRow() > 1) {
+      var formRows = formSheet.getRange(2, 1, formSheet.getLastRow() - 1, SCHEMAS[SHEETS.FORMS].columns.length).getValues();
+      formRows.forEach(function (r) {
+        var f = rowToObject(SHEETS.FORMS, r);
+        normalizeFormSnapshot(f);
+        if (f.formType !== 'payment_request') return;
+        if (String(f.billingPeriodId || '') === String(period.billingPeriodId) || String(f.claimPeriodKey || '') === String(period.claimPeriodKey)) {
+          var exists = periodForms.some(function (item) { return item.formId === f.formId; });
+          if (!exists) periodForms.push(f);
+        }
+      });
+    }
+
+    // 讀取付款紀錄補齊實際付款日
     var paySheet = ss.getSheetByName(SHEETS.PAYMENTS);
     if (!paySheet || paySheet.getLastRow() <= 1) return;
     var rows = paySheet.getRange(2, 1, paySheet.getLastRow() - 1, SCHEMAS[SHEETS.PAYMENTS].columns.length).getValues();
@@ -871,21 +875,18 @@ function aggregateBillingPeriodData(period, masterSs) {
     if (!projectMap[pKey]) projectMap[pKey] = { id: f.projectId || '', name: pName, amount: 0 };
     projectMap[pKey].amount += amt;
 
-    // SubProject 小計
-    var sName = f.subProjectName || f.subProjectId || '未指定分案';
-    var sKey = f.subProjectId || sName;
-    if (!subProjectMap[sKey]) subProjectMap[sKey] = { id: f.subProjectId || '', name: sName, projectId: f.projectId || '', amount: 0 };
-    subProjectMap[sKey].amount += amt;
+    // SubProject / BudgetItem 小計（合併多分案的請款單依分案拆開）
+    getPaymentAllocationParts(f).forEach(function (part) {
+      var sName = part.subProjectName || part.subProjectId || '未指定分案';
+      var sKey = part.subProjectId || sName;
+      if (!subProjectMap[sKey]) subProjectMap[sKey] = { id: part.subProjectId || '', name: sName, projectId: f.projectId || '', amount: 0 };
+      subProjectMap[sKey].amount += part.amount;
 
-    // BudgetItem 小計
-    var bPayload = {};
-    if (f.payloadJson) {
-      try { bPayload = JSON.parse(f.payloadJson); } catch (e) {}
-    }
-    var bName = bPayload.budgetItemName || f.budgetItemId || '未指定預算項目';
-    var bKey = f.budgetItemId || bName;
-    if (!budgetItemMap[bKey]) budgetItemMap[bKey] = { id: f.budgetItemId || '', name: bName, subProjectId: f.subProjectId || '', amount: 0 };
-    budgetItemMap[bKey].amount += amt;
+      var bName = part.budgetItemName || part.budgetItemId || '未指定預算項目';
+      var bKey = part.budgetItemId || bName;
+      if (!budgetItemMap[bKey]) budgetItemMap[bKey] = { id: part.budgetItemId || '', name: bName, subProjectId: part.subProjectId || '', amount: 0 };
+      budgetItemMap[bKey].amount += part.amount;
+    });
 
     // Vendor 小計
     var vName = f.vendorName || f.vendorId || '未指定廠商';
@@ -1040,19 +1041,20 @@ function handleGetAnnualBillingReport(payload) {
       if (st !== 'submitted' && st !== 'approved' && st !== 'paid') return;
       var amt = Number(f.amount) || 0;
       var pName = f.projectName || '未指定專案';
-      var sName = f.subProjectName || '未指定分案';
-      var bPayload = {};
-      if (f.payloadJson) { try { bPayload = JSON.parse(f.payloadJson); } catch (e) {} }
-      var bName = bPayload.budgetItemName || f.budgetItemId || '未指定預算項目';
 
       if (!hierarchy[pName]) hierarchy[pName] = { id: f.projectId || '', name: pName, amount: 0, subProjects: {} };
       hierarchy[pName].amount += amt;
 
-      if (!hierarchy[pName].subProjects[sName]) hierarchy[pName].subProjects[sName] = { id: f.subProjectId || '', name: sName, amount: 0, budgetItems: {} };
-      hierarchy[pName].subProjects[sName].amount += amt;
+      // 合併多分案的請款單依分案拆開
+      getPaymentAllocationParts(f).forEach(function (part) {
+        var sName = part.subProjectName || '未指定分案';
+        var bName = part.budgetItemName || part.budgetItemId || '未指定預算項目';
+        if (!hierarchy[pName].subProjects[sName]) hierarchy[pName].subProjects[sName] = { id: part.subProjectId || '', name: sName, amount: 0, budgetItems: {} };
+        hierarchy[pName].subProjects[sName].amount += part.amount;
 
-      if (!hierarchy[pName].subProjects[sName].budgetItems[bName]) hierarchy[pName].subProjects[sName].budgetItems[bName] = { id: f.budgetItemId || '', name: bName, amount: 0 };
-      hierarchy[pName].subProjects[sName].budgetItems[bName].amount += amt;
+        if (!hierarchy[pName].subProjects[sName].budgetItems[bName]) hierarchy[pName].subProjects[sName].budgetItems[bName] = { id: part.budgetItemId || '', name: bName, amount: 0 };
+        hierarchy[pName].subProjects[sName].budgetItems[bName].amount += part.amount;
+      });
     });
   });
 
@@ -1102,19 +1104,12 @@ function handleGetAnnualBillingReport(payload) {
 }
 
 function handleGetFinancialSummary(payload) {
-  var masterSs = openMasterDatabaseFast();
-  var yearSheet = masterSs.getSheetByName(SHEETS.YEAR_CONFIG);
-  var years = [getCurrentYear()];
-  if (yearSheet && yearSheet.getLastRow() > 1) {
-    yearSheet.getRange(2, 1, yearSheet.getLastRow() - 1, SCHEMAS[SHEETS.YEAR_CONFIG].columns.length).getValues().forEach(function (row) {
-      var item = rowToObject(SHEETS.YEAR_CONFIG, row); var year = Number(item.year); if (year && years.indexOf(year) === -1) years.push(year);
-    });
-  }
+  var years = listConfiguredYears(openMasterDatabaseFast());
   var projects = {}; var subProjects = {}; var budgetItems = {}; var orphanBudgetItemIds = [];
   function ensure(map, id) { if (!map[id]) map[id] = { totalBudget: 0, claimedAmount: 0, remainingBudget: 0 }; return map[id]; }
   function ensureBudgetItem(map, id) { if (!map[id]) map[id] = { budgetAmount: 0, claimedAmount: 0, remainingBudget: 0 }; return map[id]; }
   years.forEach(function (year) {
-    var ss = getYearDatabase(year); if (!ss) return;
+    var ss = getYearDatabase(year, true); if (!ss) return;
     var budgetSheet = ss.getSheetByName(SHEETS.BUDGET_ITEMS);
     if (budgetSheet && budgetSheet.getLastRow() > 1) {
       budgetSheet.getRange(2, 1, budgetSheet.getLastRow() - 1, SCHEMAS[SHEETS.BUDGET_ITEMS].columns.length).getValues().forEach(function (row) {
@@ -1131,11 +1126,13 @@ function handleGetFinancialSummary(payload) {
     if (formSheet && formSheet.getLastRow() > 1) {
       formSheet.getRange(2, 1, formSheet.getLastRow() - 1, SCHEMAS[SHEETS.FORMS].columns.length).getValues().forEach(function (row) {
         var form = rowToObject(SHEETS.FORMS, row); var status = String(form.status || '').toLowerCase();
-        if (form.formType !== 'payment_request' || !form.budgetItemId || (status !== 'submitted' && status !== 'approved' && status !== 'paid')) return;
-        var amount = Number(form.amount) || 0;
-        ensureBudgetItem(budgetItems, String(form.budgetItemId)).claimedAmount += amount;
-        ensure(projects, String(form.projectId)).claimedAmount += amount;
-        ensure(subProjects, String(form.subProjectId)).claimedAmount += amount;
+        if (form.formType !== 'payment_request' || (status !== 'submitted' && status !== 'approved' && status !== 'paid')) return;
+        getPaymentAllocationParts(form).forEach(function (part) {
+          if (!part.budgetItemId) return;
+          ensureBudgetItem(budgetItems, part.budgetItemId).claimedAmount += part.amount;
+          ensure(projects, String(form.projectId)).claimedAmount += part.amount;
+          ensure(subProjects, part.subProjectId).claimedAmount += part.amount;
+        });
       });
     }
   });
@@ -1158,6 +1155,16 @@ function normalizeFormSnapshot(form) {
 
 function handleListForms(payload) {
   var year = (payload && payload.year) ? parseInt(payload.year, 10) : getCurrentYear();
+  var years = [year];
+  if (payload && payload.includePreviousYears === true) {
+    years = years.concat(handleListDatabaseYears().filter(function (configuredYear) { return configuredYear < year; }));
+  }
+  return years.reduce(function (forms, storageYear) {
+    return forms.concat(listFormsForYear(storageYear, payload));
+  }, []);
+}
+
+function listFormsForYear(year, payload) {
   var formType = (payload && payload.formType) ? String(payload.formType).trim() : '';
   var projectId = (payload && payload.projectId) ? String(payload.projectId).trim() : '';
   var vendorId = (payload && payload.vendorId) ? String(payload.vendorId).trim() : '';
@@ -1165,7 +1172,7 @@ function handleListForms(payload) {
   var status = (payload && payload.status) ? String(payload.status).trim() : '';
 
   // 純讀取 API：不得建立年度資料庫，若不存在直接回傳空陣列
-  var yearSs = getYearDatabase(year);
+  var yearSs = getYearDatabase(year, true);
   if (!yearSs) return [];
 
   var sheet = yearSs.getSheetByName(SHEETS.FORMS);
@@ -1184,7 +1191,7 @@ function handleListForms(payload) {
     if (form.formId) {
       if (formType && form.formType !== formType) continue;
       if (projectId && form.projectId !== projectId) continue;
-      if (subProjectId && String(form.subProjectId || '') !== subProjectId) continue;
+      if (subProjectId && !getPaymentAllocationParts(form).some(function (part) { return part.subProjectId === subProjectId; })) continue;
       if (vendorId && form.vendorId !== vendorId) continue;
       if (status && form.status !== status) continue;
       forms.push(form);
@@ -1246,7 +1253,7 @@ function handleGetForm(payload) {
  * @param {Object} payload 儲存表單 payload
  * @param {string} [excludeFormId] 更新表單時需排除的 formId
  */
-function validatePaymentBudget(year, payload, excludeFormId, isNewPayment) {
+function validatePaymentBudget(year, payload, excludeFormId, requiresActiveBudget) {
   var budgetItemId = payload.budgetItemId ? String(payload.budgetItemId).trim() : '';
   if (!budgetItemId) return;
 
@@ -1269,7 +1276,7 @@ function validatePaymentBudget(year, payload, excludeFormId, isNewPayment) {
   var budgetRowValues = budgetSheet.getRange(budgetRowIndex, 1, 1, numCols).getValues()[0];
   var budgetItem = rowToObject(SHEETS.BUDGET_ITEMS, budgetRowValues);
 
-  if (isNewPayment && !isActiveStatus(budgetItem.status)) throw createApiError('VALIDATION_ERROR', '預算項目已結案，不可建立新的有預算請款');
+  if (requiresActiveBudget && !isActiveStatus(budgetItem.status)) throw createApiError('VALIDATION_ERROR', '預算項目已結案，不可建立新的有預算請款');
 
   // 1. 專案關聯驗證
   var payloadProjectId = payload.projectId
@@ -1329,7 +1336,6 @@ function validatePaymentBudget(year, payload, excludeFormId, isNewPayment) {
     for (var i = 0; i < formRows.length; i++) {
       var f = rowToObject(SHEETS.FORMS, formRows[i]);
       if (f.formType !== 'payment_request') continue;
-      if (String(f.budgetItemId).trim() !== budgetItemId) continue;
 
       var st = (f.status || '').toLowerCase();
       if (st !== 'submitted' && st !== 'approved') continue;
@@ -1337,10 +1343,11 @@ function validatePaymentBudget(year, payload, excludeFormId, isNewPayment) {
       // 核心防線：排除自己 (編輯既有表單時)
       if (excludeFormId && String(f.formId).trim() === String(excludeFormId).trim()) continue;
 
-      var amt = Number(f.amount);
-      if (isFinite(amt) && amt > 0) {
-        usedOther += amt;
-      }
+      // 合併多分案的請款單只計入使用此預算項目的分案金額
+      getPaymentAllocationParts(f).forEach(function (part) {
+        if (part.budgetItemId.trim() !== budgetItemId) return;
+        if (isFinite(part.amount) && part.amount > 0) usedOther += part.amount;
+      });
     }
   }
 
@@ -1351,6 +1358,67 @@ function validatePaymentBudget(year, payload, excludeFormId, isNewPayment) {
       'VALIDATION_ERROR',
       '本次請款將超過可用預算（有效預算: ' + effectiveBudget + '，已請款: ' + usedOther + '，可用餘額: ' + remaining + '，本次請款: ' + requestedAmount + '）'
     );
+  }
+}
+
+/**
+ * 合併多分案請款單的預算驗證：每個分案各自對其預算項目做 validatePaymentBudget。
+ * 單一分案時等同直接呼叫 validatePaymentBudget(year, payload, ...)。
+ */
+function validatePaymentAllocationsBudget(year, payload, excludeFormId, requiresActiveBudget, mainSubProjectId) {
+  var parts = getPaymentAllocationParts({
+    subProjectId: mainSubProjectId,
+    budgetItemId: payload.budgetItemId,
+    budgetType: payload.budgetType,
+    amount: payload.amount,
+    payloadJson: payload.payloadJson,
+  });
+  if (parts.length === 1) {
+    validatePaymentBudget(year, payload, excludeFormId, requiresActiveBudget);
+    return;
+  }
+  parts.forEach(function (part) {
+    if (!part.budgetItemId) throw createApiError('VALIDATION_ERROR', '有預算請款的每個分案都必須提供預算項目編號');
+    validatePaymentBudget(year, {
+      projectId: payload.projectId,
+      vendorId: payload.vendorId,
+      subProjectId: part.subProjectId,
+      budgetItemId: part.budgetItemId,
+      amount: part.amount,
+    }, excludeFormId, requiresActiveBudget);
+  });
+}
+
+/**
+ * 合併多分案請款單的分案驗證：其他分案必須存在、屬於同專案，且同一張單內不可重複「分案＋預算項目」。
+ */
+function validatePaymentExtraAllocations(masterSs, payload, mainSubProjectId) {
+  var parts = getPaymentAllocationParts({
+    subProjectId: mainSubProjectId,
+    budgetItemId: payload.budgetItemId,
+    budgetType: payload.budgetType,
+    amount: payload.amount,
+    payloadJson: payload.payloadJson,
+  });
+  if (parts.length === 1) return;
+  var subSheet = masterSs.getSheetByName(SHEETS.SUB_PROJECTS);
+  var seen = {};
+  var total = 0;
+  parts.forEach(function (part, index) {
+    if (!part.subProjectId) throw createApiError('VALIDATION_ERROR', '合併請款的每個分案都必須提供分案編號');
+    var key = part.subProjectId + '::' + part.budgetItemId;
+    if (seen[key]) throw createApiError('VALIDATION_ERROR', '同一張請款單內不可重複相同的分案與預算項目');
+    seen[key] = true;
+    if (!(part.amount > 0)) throw createApiError('VALIDATION_ERROR', '合併請款的每個分案請款金額都必須大於 0');
+    total += part.amount;
+    if (index === 0) return;
+    var row = findRowIndexById(subSheet, part.subProjectId);
+    if (row === -1) throw createApiError('NOT_FOUND', '找不到分案編號: ' + part.subProjectId);
+    var sub = rowToObject(SHEETS.SUB_PROJECTS, subSheet.getRange(row, 1, 1, SCHEMAS[SHEETS.SUB_PROJECTS].columns.length).getValues()[0]);
+    if (String(sub.projectId) !== String(payload.projectId).trim()) throw createApiError('VALIDATION_ERROR', '合併請款的分案不屬於本請款專案');
+  });
+  if (Math.abs(total - (Number(payload.amount) || 0)) > 0.005) {
+    throw createApiError('VALIDATION_ERROR', '請款金額與各分案金額合計不符');
   }
 }
 
@@ -1365,17 +1433,23 @@ function handleSaveForm(payload) {
 
   var year = payload.year ? parseInt(payload.year, 10) : getCurrentYear();
   var formId = payload.formId ? String(payload.formId).trim() : '';
-  var isBudgetedPayment = (
-    payload.formType === 'payment_request'
-    && payload.budgetType === 'budgeted'
-  );
+  // 更新時由既有 ID 決定資料庫，避免修改申請日期後查錯年度。
+  var formYearMatch = formId.match(/^FRM-(\d{4})-/);
+  if (formYearMatch) year = Number(formYearMatch[1]);
+  var isPayment = payload.formType === 'payment_request';
+  var historicalPayment = payload.historicalPayment === true;
+  if (historicalPayment && (!isPayment || formId)) {
+    throw createApiError('VALIDATION_ERROR', '補登僅適用於新增舊年度請款紀錄');
+  }
+  var isBudgetedPayment = isPayment && payload.budgetType === 'budgeted';
   var budgetItemId = payload.budgetItemId
     ? String(payload.budgetItemId).trim()
     : '';
   var subProjectId = payload.subProjectId ? String(payload.subProjectId).trim() : '';
   var billingPeriod = null;
+  var claimDate;
 
-  if (payload.formType === 'payment_request') {
+  if (isPayment) {
     if (!payload.projectId || String(payload.projectId).trim() === '') throw createApiError('VALIDATION_ERROR', '請款表單必須提供專案編號');
     if (!subProjectId) throw createApiError('VALIDATION_ERROR', '新請款表單必須提供分案編號');
     var masterFormSs = openMasterDatabaseFast();
@@ -1388,10 +1462,28 @@ function handleSaveForm(payload) {
     if (formSubRow === -1) throw createApiError('NOT_FOUND', '找不到分案編號: ' + subProjectId);
     var formSub = rowToObject(SHEETS.SUB_PROJECTS, formSubSheet.getRange(formSubRow, 1, 1, SCHEMAS[SHEETS.SUB_PROJECTS].columns.length).getValues()[0]);
     if (String(formSub.projectId) !== String(payload.projectId).trim()) throw createApiError('VALIDATION_ERROR', '請款表單專案與分案不符');
-    if (!formId && !isActiveStatus(formProject.status)) throw createApiError('VALIDATION_ERROR', '專案已結案，不可建立新的請款');
+    validatePaymentExtraAllocations(masterFormSs, payload, subProjectId);
+    if (!formId && !historicalPayment && !isActiveStatus(formProject.status)) throw createApiError('VALIDATION_ERROR', '專案已結案，不可建立新的請款');
     var rawPaymentPayload = payload.payloadJson;
     if (typeof rawPaymentPayload === 'string') { try { rawPaymentPayload = JSON.parse(rawPaymentPayload); } catch (ignore) { rawPaymentPayload = {}; } }
-    billingPeriod = getOrCreateBillingPeriod((rawPaymentPayload && rawPaymentPayload.applyDate) || payload.claimDate || toIsoDate(new Date()));
+    claimDate = (rawPaymentPayload && rawPaymentPayload.applyDate) || payload.claimDate || toIsoDate(new Date());
+
+    if (historicalPayment) {
+      claimDate = rawPaymentPayload && rawPaymentPayload.applyDate;
+      var originalDate = typeof claimDate === 'string' && parseIsoDate(claimDate);
+      var today = toIsoDate(new Date());
+      if (!originalDate || toIsoDate(originalDate) !== claimDate || claimDate < '1901-01-01' || claimDate >= today.slice(0, 4) + '-01-01') {
+        throw createApiError('VALIDATION_ERROR', '請填寫本年度以前的原始申請日期');
+      }
+      year = Number(claimDate.slice(0, 4));
+      if (!String(payload.vendorName || '').trim()) throw createApiError('VALIDATION_ERROR', '受款人／廠商為必填欄位');
+      if (!Number.isFinite(Number(payload.amount)) || Number(payload.amount) <= 0) {
+        throw createApiError('VALIDATION_ERROR', '請款金額必須大於 0');
+      }
+      if (!isBudgetedPayment && (payload.budgetType !== 'unbudgeted' || budgetItemId)) {
+        throw createApiError('VALIDATION_ERROR', '請確認補登請款的預算類型與預算項目');
+      }
+    }
   }
 
   if (isBudgetedPayment && !budgetItemId) {
@@ -1402,8 +1494,8 @@ function handleSaveForm(payload) {
   }
   if (isBudgetedPayment && !subProjectId) throw createApiError('VALIDATION_ERROR', '有預算請款必須提供分案編號');
 
-  // Concurrency 防線：針對更新既有表單 (formId) 或有預算請款儲存，使用 LockService
-  var needsLock = Boolean(formId) || isBudgetedPayment;
+  // 表單更新、預算檢查與期別建立共用同一份鎖定。
+  var needsLock = Boolean(formId) || isPayment;
   var lock = null;
   if (needsLock && typeof LockService !== 'undefined' && LockService.getScriptLock) {
     try {
@@ -1417,6 +1509,12 @@ function handleSaveForm(payload) {
   }
 
   try {
+    if (historicalPayment) {
+      var historicalYearSs = getYearDatabase(year, true);
+      if (isBudgetedPayment && !historicalYearSs) {
+        throw createApiError('NOT_FOUND', '找不到該年度預算資料庫: ' + year);
+      }
+    }
     // FormRecord 新增 Snapshot 欄位前，先安全補齊既有年度工作表 Header。
     var yearSs = createYearDatabase(year);
     var sheet = yearSs.getSheetByName(SHEETS.FORMS);
@@ -1471,7 +1569,12 @@ function handleSaveForm(payload) {
 
       // 3. 執行伺服器端預算權威驗證
       if (isBudgetedPayment) {
-        validatePaymentBudget(year, payload, formId, false);
+        validatePaymentAllocationsBudget(year, payload, formId, false, existingObj.subProjectId || subProjectId);
+      }
+
+      // 只有尚未指派期別的舊請款需要補上 Snapshot。
+      if (isPayment && !existingObj.billingPeriodId && !existingObj.claimPeriodKey) {
+        billingPeriod = getOrCreateBillingPeriod(claimDate);
       }
 
       var updatedObj = {
@@ -1488,7 +1591,7 @@ function handleSaveForm(payload) {
         subProjectName: existingObj.subProjectName || '',
         vendorId: payload.vendorId !== undefined ? payload.vendorId : existingObj.vendorId,
         vendorName: payload.vendorName !== undefined ? payload.vendorName : existingObj.vendorName,
-        vendorTaxId: payload.vendorTaxId !== undefined ? payload.vendorTaxId : existingObj.vendorTaxId,
+        vendorTaxId: payload.vendorTaxId !== undefined ? normalizeStoredTaxId(payload.vendorTaxId) : existingObj.vendorTaxId,
         budgetType: payload.budgetType || existingObj.budgetType || 'budgeted',
         budgetItemId: existingObj.budgetItemId,
         amount: payload.amount !== undefined ? amount : existingObj.amount,
@@ -1514,14 +1617,15 @@ function handleSaveForm(payload) {
       // 新增表單
       // 執行伺服器端預算權威驗證
       if (isBudgetedPayment) {
-        validatePaymentBudget(year, payload, undefined, true);
+        validatePaymentAllocationsBudget(year, payload, undefined, !historicalPayment, subProjectId);
       }
 
-      var newFormId = getNextId(ID_TYPES.FORM, year);
+      if (isPayment) billingPeriod = getOrCreateBillingPeriod(claimDate);
+      var newFormId = getNextId(ID_TYPES.FORM, year, Boolean(lock));
       var newFormObj = {
         formId: newFormId,
         formType: payload.formType,
-        status: payload.status ? String(payload.status).trim() : 'draft',
+        status: historicalPayment ? 'submitted' : (payload.status ? String(payload.status).trim() : 'draft'),
         createdAt: getCurrentTimestamp(),
         updatedAt: getCurrentTimestamp(),
         createdBy: payload.createdBy ? String(payload.createdBy).trim() : '',
@@ -1532,7 +1636,7 @@ function handleSaveForm(payload) {
         subProjectName: formSub ? formSub.subProjectName : (payload.subProjectName ? String(payload.subProjectName).trim() : ''),
         vendorId: payload.vendorId ? String(payload.vendorId).trim() : '',
         vendorName: payload.vendorName ? String(payload.vendorName).trim() : '',
-        vendorTaxId: payload.vendorTaxId ? String(payload.vendorTaxId).trim() : '',
+        vendorTaxId: normalizeStoredTaxId(payload.vendorTaxId),
         budgetType: payload.budgetType ? String(payload.budgetType).trim() : 'budgeted',
         budgetItemId: payload.budgetItemId ? String(payload.budgetItemId).trim() : '',
         amount: amount,
@@ -2074,4 +2178,3 @@ function handleListArchivedFormVersions(payload) {
 
   return versionsList;
 }
-

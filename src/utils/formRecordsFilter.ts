@@ -9,6 +9,23 @@
 
 import type { FormRecord } from '../models/backend';
 
+/**
+ * 合併多分案的請款單：其他分案存在 payloadJson.extraAllocations。
+ * （此檔需維持無執行期相依，供 Node 測試直接載入，因此不引用 services/paymentAllocations。）
+ */
+function extraSubProjectsOf(record: FormRecord): Array<{ subProjectId: string; subProjectName: string }> {
+  if (record.formType !== 'payment_request' || !record.payloadJson) return [];
+  try {
+    const raw = typeof record.payloadJson === 'string' ? JSON.parse(record.payloadJson) : record.payloadJson;
+    const list = raw && Array.isArray(raw.extraAllocations) ? raw.extraAllocations : [];
+    return list
+      .filter((item: any) => item && typeof item === 'object' && String(item.subProjectId || '').trim())
+      .map((item: any) => ({ subProjectId: String(item.subProjectId).trim(), subProjectName: String(item.subProjectName || '') }));
+  } catch {
+    return [];
+  }
+}
+
 export type ArchiveStatusFilter = 'all' | 'archived' | 'not_archived';
 
 export type SortOption =
@@ -112,7 +129,9 @@ export function getAvailableSubProjects(
   selectedCompany?: string
 ): SubProjectOption[] {
   const map = new Map<string, SubProjectOption>();
-  for (const r of records) {
+  // 合併多分案的請款單，其他分案也要出現在篩選選項中。
+  const expanded = records.flatMap(r => [r, ...extraSubProjectsOf(r).map(extra => ({ ...r, ...extra }))]);
+  for (const r of expanded) {
     if (r.subProjectId && r.subProjectId.trim() !== '') {
       const spId = r.subProjectId.trim();
       const pId = (r.projectId || '').trim();
@@ -192,7 +211,11 @@ export function resolveCascadeFilter(
 /**
  * 依據多重條件篩選表單紀錄
  */
-export function filterFormRecords(records: FormRecord[], state: RecordFilterState): FormRecord[] {
+export function filterFormRecords(
+  records: FormRecord[],
+  state: RecordFilterState,
+  searchTitles?: ReadonlyMap<string, string>,
+): FormRecord[] {
   const query = state.searchQuery.trim().toLowerCase();
 
   return records.filter((r) => {
@@ -207,7 +230,8 @@ export function filterFormRecords(records: FormRecord[], state: RecordFilterStat
     }
 
     // 3. 分案篩選 (by subProjectId)
-    if (state.selectedSubProjectId && (r.subProjectId || '').trim() !== state.selectedSubProjectId) {
+    if (state.selectedSubProjectId && (r.subProjectId || '').trim() !== state.selectedSubProjectId &&
+      !extraSubProjectsOf(r).some(extra => extra.subProjectId === state.selectedSubProjectId)) {
       return false;
     }
 
@@ -223,8 +247,7 @@ export function filterFormRecords(records: FormRecord[], state: RecordFilterStat
       if (isFormArchived(r)) return false;
     }
 
-    // 6. 關鍵字搜尋 (formId, company, projectName, subProjectName, vendorName, vendorTaxId)
-    // 嚴格不搜尋 payloadJson
+    // 6. 關鍵字搜尋（表單資訊及呼叫端提供的顯示標題）
     if (query) {
       const fid = (r.formId || '').toLowerCase();
       const comp = (r.company || '').toLowerCase();
@@ -239,7 +262,8 @@ export function filterFormRecords(records: FormRecord[], state: RecordFilterStat
         proj.includes(query) ||
         sub.includes(query) ||
         vend.includes(query) ||
-        tax.includes(query);
+        tax.includes(query) ||
+        Boolean(searchTitles?.get(r.formId)?.toLowerCase().includes(query));
 
       if (!match) return false;
     }

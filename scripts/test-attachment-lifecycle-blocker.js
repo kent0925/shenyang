@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createServer } from 'vite';
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 const server = await createServer({ server: { host:'127.0.0.1',port:5181 } }); await server.listen();
 let browser;
 try {
@@ -24,11 +24,11 @@ try {
   await page.goto('http://127.0.0.1:5181');
   await page.getByPlaceholder('例如：紅淡山鑽探工程報價、辦公室租賃合約續約').fill('附件 lifecycle test');
   await page.getByLabel('一般附件',{exact:true}).setInputFiles({name:'test.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7')});
-  await page.getByRole('button',{name:'存檔',exact:true}).click();
+  await page.getByRole('button',{name: '存檔並歸檔',exact:true}).click();
   await page.getByRole('button',{name:'重試附件',exact:true}).waitFor();
   assert.equal(version,1);
   const before = calls.length;
-  await page.getByRole('button',{name:'存檔',exact:true}).click();
+  await page.getByRole('button',{name: '存檔並歸檔',exact:true}).click();
   assert.equal(alerts.at(-1),'尚有附件上傳失敗，請先重試或移除失敗附件。');
   assert.equal(calls.slice(before).includes('saveForm'),false); assert.equal(version,1);
   assert.equal(await page.getByLabel('一般附件',{exact:true}).isDisabled(),true);
@@ -36,11 +36,11 @@ try {
   await page.getByRole('button',{name:'重試附件',exact:true}).click();
   await page.getByText('mock upload failure',{exact:true}).waitFor(); assert.equal(version,1);
   await page.getByRole('button',{name:'移除',exact:true}).click();
-  assert.equal(await page.getByRole('button',{name:'重試附件',exact:true}).count(),0);
-  assert.equal(await page.getByLabel('一般附件',{exact:true}).isEnabled(),true);
+  await expect(page.getByRole('button', { name: '重試附件', exact: true })).toHaveCount(0);
+  await expect(page.getByLabel('一般附件', { exact: true })).toBeEnabled();
   fail = false;
-  await page.getByRole('button',{name:'存檔',exact:true}).click();
-  await page.waitForFunction(() => document.body.innerText.includes('表單已完成：'));
+  await page.getByRole('button',{name: '存檔並歸檔',exact:true}).click();
+  await page.getByText('表單已儲存，Excel 與 PDF 已歸檔並開始下載。', { exact: true }).waitFor();
   assert.equal(version,2);
   console.log('PASS blocker lifecycle: failed save guarded, new attachments disabled, retry no save/version increment, failed discard clears retry, normal save restored');
   const pdfs = await page.evaluate(async () => {

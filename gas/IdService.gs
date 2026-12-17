@@ -69,15 +69,18 @@ function scanMaxSequenceFromSheet(sheet, regex) {
  * 產生下一個安全序號
  * @param {string} type 序號類型 (PROJECT, VENDOR, BUDGET, FORM)
  * @param {number|string} [year] 年度（BUDGET 與 FORM 必填）
+ * @param {boolean} [scriptLockHeld] 呼叫端已取得指令碼鎖
  * @return {string} 產生的 ID
  */
-function getNextId(type, year) {
-  var lock = LockService.getScriptLock();
-  try {
-    // 最多等待 10 秒取得排他鎖
-    lock.waitLock(10000);
-  } catch (e) {
-    throw new Error('系統忙碌中（無法取得序號鎖定），請稍後再試。');
+function getNextId(type, year, scriptLockHeld) {
+  var lock = scriptLockHeld ? null : LockService.getScriptLock();
+  if (lock) {
+    try {
+      // 最多等待 10 秒取得排他鎖
+      lock.waitLock(10000);
+    } catch (e) {
+      throw new Error('系統忙碌中（無法取得序號鎖定），請稍後再試。');
+    }
   }
 
   try {
@@ -183,10 +186,12 @@ function getNextId(type, year) {
         throw new Error('未知的序號類型: ' + type);
     }
   } finally {
-    try {
-      lock.releaseLock();
-    } catch (e) {
-      // 忽略釋放鎖的異常
+    if (lock) {
+      try {
+        lock.releaseLock();
+      } catch (e) {
+        // 忽略釋放鎖的異常
+      }
     }
   }
 }

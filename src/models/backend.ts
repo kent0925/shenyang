@@ -314,6 +314,7 @@ export interface FormRecord<TPayload = any> {
 
 export interface ListFormsPayload {
   year?: number | string;
+  includePreviousYears?: boolean;
   formType?: FormType | string;
   projectId?: string;
   vendorId?: string;
@@ -328,6 +329,7 @@ export interface GetFormPayload {
 export interface SaveFormPayload {
   formId?: string;
   formType: FormType;
+  historicalPayment?: boolean;
   company: string;
   year?: number | string;
   status?: FormStatus;

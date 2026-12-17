@@ -91,7 +91,7 @@ function setupSheetStructure(sheet, schema) {
           currentHeaders.push(headers[h]);
         }
       }
-      if (!supportsColumnInsert) {
+      if (!supportsColumnInsert && headers.some(function (header, index) { return currentHeaders[index] !== header; })) {
         var oldDataRows = sheet.getLastRow() > 1
           ? sheet.getRange(2, 1, sheet.getLastRow() - 1, currentHeaders.length).getValues()
           : [];
@@ -128,6 +128,7 @@ function setupSheetStructure(sheet, schema) {
     var columnRange = sheet.getRange(2, colIndex, formatRowCount, 1);
 
     switch (col.type) {
+      case 'taxId':
       case 'text':
         // 純文字格式：防範統編、銀行帳號、代碼等前置 0 遺失
         columnRange.setNumberFormat('@');
@@ -184,31 +185,28 @@ function migrateDateCells(sheet, schema) {
   if (dateColIndices.length === 0) return;
 
   var numRows = lastRow - 1;
-  var dataRange = sheet.getRange(2, 1, numRows, columns.length);
-  var values = dataRange.getValues();
-  var hasChanges = false;
-
-  for (var r = 0; r < numRows; r++) {
-    for (var c = 0; c < dateColIndices.length; c++) {
-      var colIdx0 = dateColIndices[c] - 1;
-      var cellVal = values[r][colIdx0];
+  var values = sheet.getRange(2, 1, numRows, columns.length).getValues();
+  dateColIndices.forEach(function (colIndex) {
+    var hasChanges = false;
+    var dateValues = values.map(function (row) {
+      var cellVal = row[colIndex - 1];
 
       if (typeof cellVal === 'string') {
         var trimmed = cellVal.trim();
         if (trimmed !== '' && /^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
           var parsedTime = Date.parse(trimmed);
           if (!isNaN(parsedTime)) {
-            values[r][colIdx0] = new Date(parsedTime);
             hasChanges = true;
+            return [new Date(parsedTime)];
           }
         }
       }
+      return [cellVal];
+    });
+    if (hasChanges) {
+      sheet.getRange(2, colIndex, numRows, 1).setValues(dateValues);
     }
-  }
-
-  if (hasChanges) {
-    dataRange.setValues(values);
-  }
+  });
 }
 
 /**
@@ -267,4 +265,60 @@ function generateId(prefix) {
   var timestamp = new Date().getTime().toString(36);
   var randomPart = Math.random().toString(36).substring(2, 8);
   return (p + timestamp + '-' + randomPart).toUpperCase();
+}
+
+/**
+ * 解析請款金額字串（允許千分位），無效時回傳 0
+ * @param {*} value
+ * @return {number}
+ */
+function parsePaymentAmountValue(value) {
+  if (value === null || value === undefined) return 0;
+  var cleaned = String(value).replace(/,/g, '').trim();
+  if (!cleaned) return 0;
+  var n = Number(cleaned);
+  return isFinite(n) ? n : 0;
+}
+
+/**
+ * 將請款單拆成「每個分案一筆」。
+ * 一張請款單可合併多個分案：主分案存在 FormRecord 欄位，其他分案存在 payloadJson.extraAllocations。
+ * FormRecord.amount 為全部分案 (1) 請款額合計；拆開後每筆 amount 為該分案的 (1) 請款額。
+ * @param {Object} form FormRecord（或含 subProjectId / budgetItemId / amount / payloadJson 的物件）
+ * @return {Array<{subProjectId: string, subProjectName: string, budgetItemId: string, budgetItemName: string, amount: number}>}
+ */
+function getPaymentAllocationParts(form) {
+  var payload = {};
+  if (form && form.payloadJson) {
+    if (typeof form.payloadJson === 'string') {
+      try { payload = JSON.parse(form.payloadJson) || {}; } catch (e) { payload = {}; }
+    } else if (typeof form.payloadJson === 'object') {
+      payload = form.payloadJson;
+    }
+  }
+  var extras = Array.isArray(payload.extraAllocations)
+    ? payload.extraAllocations.filter(function (item) { return item && typeof item === 'object'; })
+    : [];
+  var mainPart = {
+    subProjectId: String(form.subProjectId || ''),
+    subProjectName: String(form.subProjectName || payload.subProjectName || ''),
+    budgetItemId: String(form.budgetItemId || ''),
+    budgetItemName: String(payload.budgetItemName || ''),
+    amount: Number(form.amount) || 0,
+  };
+  if (!extras.length) return [mainPart];
+
+  var unbudgeted = payload.budgetType === 'unbudgeted' || form.budgetType === 'unbudgeted';
+  mainPart.amount = parsePaymentAmountValue(payload.currentAmount);
+  var parts = [mainPart];
+  extras.forEach(function (item) {
+    parts.push({
+      subProjectId: String(item.subProjectId || ''),
+      subProjectName: String(item.subProjectName || ''),
+      budgetItemId: unbudgeted ? '' : String(item.budgetItemId || ''),
+      budgetItemName: unbudgeted ? '' : String(item.budgetItemName || ''),
+      amount: parsePaymentAmountValue(item.currentAmount),
+    });
+  });
+  return parts;
 }

@@ -96,10 +96,10 @@ try {
   assert.deepEqual(rebuilt,{size:bytes.length,name:'large.pdf'}); // downloadAttachment verifies SHA + size itself
   await page.getByPlaceholder('例如：紅淡山鑽探工程報價、辦公室租賃合約續約').fill('cancel lifecycle');
   await page.getByLabel('一般附件',{exact:true}).setInputFiles({name:'test.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7')});
-  await page.getByRole('button',{name:'存檔',exact:true}).click();await page.getByRole('button',{name:'重試附件',exact:true}).waitFor();
+  await page.getByRole('button',{name: '存檔並歸檔',exact:true}).click();await page.getByRole('button',{name:'重試附件',exact:true}).waitFor();
   await page.getByRole('button',{name:'開新表單',exact:true}).click();assert.equal(alerts.at(-1),'尚有失敗附件，請先重試或移除後再繼續。');
   await page.getByRole('button',{name:'表單紀錄',exact:true}).click();
-  await page.getByRole('button',{name:'開啟',exact:true}).first().click();
+  await page.getByRole('button',{name: '開啟編輯',exact:true}).first().click();
   await page.waitForTimeout(100);assert.equal(alerts.at(-1),'尚有失敗附件，請先重試或移除後再繼續。');
   await page.getByRole('button',{name:'用印／簽呈',exact:true}).click();
   await page.getByRole('button',{name:'移除',exact:true}).click();await page.getByText('附件暫存清理失敗，請再試一次。',{exact:true}).waitFor();

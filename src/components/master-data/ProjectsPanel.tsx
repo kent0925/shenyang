@@ -7,6 +7,7 @@
  * 3. 完整處理 loading、saving、error 與防重複提交 (isSaving disabled)。
  */
 
+import { MasterSearch, masterAddButtonClass, masterToolbarClass } from './MasterSearch';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { backendStorageService } from '../../services/backendStorage';
 import { BackendApiError } from '../../services/backendClient';
@@ -15,7 +16,6 @@ import { formatCurrency } from '../../utils/format';
 import {
   FolderKanban,
   Plus,
-  Search,
   Edit2,
   CheckCircle2,
   AlertCircle,
@@ -203,17 +203,8 @@ export const ProjectsPanel: React.FC = () => {
   return (
     <div className="space-y-4">
       {/* 頂部操作與搜尋列 */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜尋專案名稱、編號或公司..."
-            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition"
-          />
-        </div>
+      <div className={masterToolbarClass}>
+        <MasterSearch value={searchQuery} onChange={setSearchQuery} label="搜尋專案主檔" placeholder="搜尋專案名稱、編號或公司" />
 
         <div className="flex items-center gap-2">
           <button
@@ -230,7 +221,7 @@ export const ProjectsPanel: React.FC = () => {
           <button
             type="button"
             onClick={handleOpenCreate}
-            className="flex items-center gap-1.5 px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white rounded-lg text-sm font-semibold transition shadow-sm active:scale-95"
+            className={masterAddButtonClass}
           >
             <Plus className="w-4 h-4" />
             <span>新增專案</span>

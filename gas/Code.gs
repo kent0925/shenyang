@@ -123,6 +123,10 @@ function doPost(e) {
         resultData = handleListBudgetItems(payload);
         break;
 
+      case 'listDatabaseYears':
+        resultData = handleListDatabaseYears();
+        break;
+
       case 'saveBudgetItem':
         resultData = handleSaveBudgetItem(payload);
         break;
@@ -293,4 +297,8 @@ function initializeSystem() {
       sheets: YEAR_SHEET_NAMES,
     },
   };
+}
+function triggerAuth() {
+  UrlFetchApp.fetch('https://www.google.com');
+  Logger.log('授權成功！');
 }

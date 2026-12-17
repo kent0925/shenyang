@@ -10,8 +10,11 @@
  */
 
 import { SealApprovalData, INITIAL_SEAL_APPROVAL_DATA } from '../models/sealApproval';
-import { PaymentRequestData, INITIAL_PAYMENT_REQUEST_DATA } from '../models/paymentRequest';
+import { PaymentRequestData, INITIAL_PAYMENT_REQUEST_DATA, createEmptyPaymentAllocation } from '../models/paymentRequest';
+import { getExtraAllocations, totalCurrentAmount } from './paymentAllocations';
 import type { SaveFormPayload, FormRecord } from '../models/backend';
+import { restoreStoredTaxId } from './companyLookup';
+import { parsePaymentAmount } from '../utils/format';
 
 /**
  * 由 YYYY-MM-DD 或 ISO 日期字串提取西元年份
@@ -26,18 +29,27 @@ export function extractYearFromDate(dateStr?: string): number {
   return new Date().getFullYear();
 }
 
+/** Existing IDs keep their original database, even if the application date changes. */
+export function getFormStorageYear(dateStr?: string, formId?: string): number {
+  const match = formId?.trim().match(/^FRM-(\d{4})-/);
+  return match ? Number(match[1]) : extractYearFromDate(dateStr);
+}
+
+export function getFormRecordTitle(record: FormRecord): string {
+  if (record.formType === 'payment_request') return record.vendorName || '請款單';
+  try {
+    const { subject } = deserializeSealApproval(record);
+    return typeof subject === 'string' && subject.trim() ? subject.trim() : '用印／簽呈';
+  } catch {
+    return '用印／簽呈';
+  }
+}
+
 /**
  * 安全解析數值金額（嚴禁使用 parseInt 截斷金額）
  */
 export function parseSafeAmount(val?: string | number): number {
-  if (val === undefined || val === null) return 0;
-  if (typeof val === 'number') {
-    return Number.isFinite(val) ? val : 0;
-  }
-  const cleaned = String(val).replace(/,/g, '').trim();
-  if (!cleaned) return 0;
-  const num = Number(cleaned);
-  return Number.isFinite(num) ? num : 0;
+  return parsePaymentAmount(val) ?? 0;
 }
 
 // ==========================================
@@ -49,14 +61,14 @@ export function parseSafeAmount(val?: string | number): number {
  *
  * Metadata 對應原則：
  * - company: sealData.company (必填)
- * - year: 提取自 sealData.applyDate (例如 2026)
+ * - year: 新表單取申請年度，既有表單沿用編號所屬年度
  * - formType: 'seal_approval'
  * - formId: 若為已載入既有表單則帶入，若為新建則為 undefined（由後端產生）
  * - payloadJson: JSON.stringify(sealData)
  * - 其餘未包含之欄位（如 vendor, amount 等）保持 undefined，絕不憑空捏造
  */
 export function serializeSealApproval(data: SealApprovalData, formId?: string, expectedVersion?: number): SaveFormPayload {
-  const year = extractYearFromDate(data.applyDate);
+  const year = getFormStorageYear(data.applyDate, formId);
 
   const payload: SaveFormPayload = {
     formType: 'seal_approval',
@@ -120,7 +132,7 @@ export function deserializeSealApproval(record: FormRecord): SealApprovalData {
  *
  * Metadata 對應原則：
  * - company: paymentData.company (必填)
- * - year: 提取自 paymentData.applyDate (例如 2026)
+ * - year: 新表單取申請年度，既有表單沿用編號所屬年度
  * - formType: 'payment_request'
  * - formId: 若為已載入既有表單則帶入，新建則為 undefined
  * - projectId: paymentData.projectId (若有)
@@ -134,8 +146,9 @@ export function deserializeSealApproval(record: FormRecord): SealApprovalData {
  * - payloadJson: JSON.stringify(paymentData)
  */
 export function serializePaymentRequest(data: PaymentRequestData, formId?: string, expectedVersion?: number): SaveFormPayload {
-  const year = extractYearFromDate(data.applyDate);
-  const amount = parseSafeAmount(data.currentAmount);
+  const year = getFormStorageYear(data.applyDate, formId);
+  // 合併多分案時，amount 為所有分案 (1) 請款額合計；各分案明細保存在 payloadJson.extraAllocations。
+  const amount = parseSafeAmount(totalCurrentAmount(data));
 
   const payload: SaveFormPayload = {
     formType: 'payment_request',
@@ -147,7 +160,7 @@ export function serializePaymentRequest(data: PaymentRequestData, formId?: strin
     subProjectName: data.subProjectName ? data.subProjectName.trim() : undefined,
     vendorId: data.vendorId ? data.vendorId.trim() : undefined,
     vendorName: data.vendor ? data.vendor.trim() : undefined,
-    vendorTaxId: data.vendorTaxId ? data.vendorTaxId.trim() : undefined,
+    vendorTaxId: data.vendorTaxId?.trim(),
     amount,
     budgetType: data.budgetType || 'budgeted',
     budgetItemId: data.budgetItemId ? data.budgetItemId.trim() : undefined,
@@ -229,12 +242,13 @@ export function deserializePaymentRequest(record: FormRecord): PaymentRequestDat
       subProjectName: raw.subProjectName || record.subProjectName || '',
       vendorId: raw.vendorId || record.vendorId || '',
       vendor: resolvedVendor,
-      vendorTaxId: raw.vendorTaxId || record.vendorTaxId || '',
+      vendorTaxId: restoreStoredTaxId(raw.vendorTaxId) || restoreStoredTaxId(record.vendorTaxId),
       accountName: resolvedAccountName,
       accountNameSameAsVendor: resolvedAccountNameSameAsVendor,
       budgetType: resolvedBudgetType,
       budgetItemId: resolvedBudgetItemId,
       budgetItemName: raw.budgetItemName || '',
+      extraAllocations: getExtraAllocations(raw).map((item) => ({ ...createEmptyPaymentAllocation(), ...item })),
       bankAccount: {
         ...INITIAL_PAYMENT_REQUEST_DATA.bankAccount,
         ...(raw.bankAccount || {}),

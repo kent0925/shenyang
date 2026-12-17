@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -91,6 +92,52 @@ if (resInvalid.ok || resInvalid.error.code !== 'VALIDATION_ERROR') {
   process.exit(1);
 }
 console.log('   [PASS] 正確回傳 VALIDATION_ERROR，而非 UNKNOWN_ACTION\n');
+
+function callApi(action, payload) {
+  return JSON.parse(context.doPost({ postData: { contents: JSON.stringify({ secret, action, payload }) } }).getContent());
+}
+
+const project = context.handleSaveProject({ company: 'Test company', projectName: 'Test project' });
+const subProject = context.handleSaveSubProject({ projectId: project.projectId, subProjectName: 'Test branch' });
+const payment = context.handleSaveForm({
+  formType: 'payment_request',
+  status: 'submitted',
+  year: 2026,
+  company: project.company,
+  projectId: project.projectId,
+  subProjectId: subProject.subProjectId,
+  budgetType: 'unbudgeted',
+  amount: 500,
+  payloadJson: { applyDate: '2026-09-10' },
+});
+context.createYearDatabase(2025);
+context.createYearDatabase(2028);
+const options = { formType: 'payment_request', projectId: project.projectId, year: 2027 };
+assert.deepEqual(callApi('listForms', options).data, []);
+assert.deepEqual(callApi('listForms', { ...options, includePreviousYears: true }).data.map(form => form.formId), [payment.formId]);
+assert.equal(callApi('getBillingPeriodReport', { claimPeriodKey: '2026-09' }).data.totalAmount, 500);
+assert.equal(callApi('getAnnualBillingReport', { year: 2026 }).data.totalAmount, 500);
+
+const offlineId = context.getYearDatabase(2026).getId();
+const openById = env.SpreadsheetApp.openById;
+env.SpreadsheetApp.openById = function (id) {
+  if (id === offlineId) throw new Error('Unavailable test database');
+  return openById.call(this, id);
+};
+try {
+  for (const [action, payload] of [
+    ['getBillingPeriodReport', { claimPeriodKey: '2026-09' }],
+    ['getAnnualBillingReport', { year: 2026 }],
+    ['listForms', { ...options, includePreviousYears: true }],
+  ]) {
+    const result = callApi(action, payload);
+    assert.equal(result.ok, false, action);
+    assert.equal(result.error.code, 'YEAR_DATABASE_UNAVAILABLE', action);
+  }
+} finally {
+  env.SpreadsheetApp.openById = openById;
+}
+console.log('PASS multi-year payment history and explicit failures for incomplete reports');
 
 console.log('========================================');
 console.log('GAS doPost router 整合驗證: ALL PASS');

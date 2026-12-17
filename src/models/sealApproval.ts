@@ -1,3 +1,5 @@
+import { formatLocalDate } from '../utils/date';
+
 export type SealApprovalType = '簽呈' | '用印' | '借印';
 
 export interface SealApprovalData {
@@ -15,10 +17,14 @@ export const DEFAULT_COMPANIES = [
   '馬非廣告股份有限公司',
 ];
 
-export const INITIAL_SEAL_APPROVAL_DATA: SealApprovalData = {
-  company: '昇陽開發實業股份有限公司',
-  applyDate: new Date().toISOString().split('T')[0],
-  types: ['用印'],
-  subject: '',
-  description: '',
-};
+export function createInitialSealApprovalData(): SealApprovalData {
+  return {
+    company: '昇陽開發實業股份有限公司',
+    applyDate: formatLocalDate(),
+    types: ['用印'],
+    subject: '',
+    description: '',
+  };
+}
+
+export const INITIAL_SEAL_APPROVAL_DATA = createInitialSealApprovalData();

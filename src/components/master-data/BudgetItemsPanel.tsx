@@ -9,14 +9,17 @@
  * 5. 嚴格不實作 Delete 功能，遵守現有後端 contract。
  */
 
+import { MasterSearch, masterAddButtonClass, masterToolbarClass } from './MasterSearch';
+import { BudgetClaimSummaryButton } from './BudgetClaimSummary';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { backendStorageService } from '../../services/backendStorage';
 import { BackendApiError } from '../../services/backendClient';
+import { getEffectiveBudget } from '../../services/budgetUsage';
 import type { BudgetItem, Project, Vendor, SubProject, SaveBudgetItemPayload, FinancialSummary } from '../../models/backend';
+import { getDatabaseYearOptions } from '../../utils/date';
 import {
   Coins,
   Plus,
-  Search,
   Edit2,
   CheckCircle2,
   AlertCircle,
@@ -33,30 +36,49 @@ import {
  * 格式化數值為千分位字串
  */
 function formatCurrency(amount: number | undefined | null): string {
-  if (amount === undefined || amount === null || !Number.isFinite(amount)) return '0';
-  return Math.round(amount).toLocaleString('zh-TW');
+  if (amount === undefined || amount === null || !Number.isFinite(amount)) return '—';
+  return amount.toLocaleString('zh-TW');
 }
 
-export const BudgetItemsPanel: React.FC = () => {
+interface Props {
+  databaseYears: number[];
+  onRefreshDatabaseYears: () => void;
+}
+
+const NO_BUDGET_ITEMS: BudgetItem[] = [];
+
+export const BudgetItemsPanel: React.FC<Props> = ({ databaseYears, onRefreshDatabaseYears }) => {
   // 資料狀態
-  const [budgetItems, setBudgetItems] = useState<BudgetItem[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [subProjects, setSubProjects] = useState<SubProject[]>([]);
-  const [financialSummary, setFinancialSummary] = useState<FinancialSummary | null>(null);
-
-  // 載入狀態
-  const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
 
   // 篩選與搜尋
   const [searchQuery, setSearchQuery] = useState('');
-  const [currentYear, setCurrentYear] = useState<number>(new Date().getFullYear());
-  const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
+  const [defaultYear, setDefaultYear] = useState(() => new Date().getFullYear());
+  const [chosenYear, setSelectedYear] = useState<number>();
+  const selectedYear = chosenYear ?? defaultYear;
   const [selectedProjectIdFilter, setSelectedProjectIdFilter] = useState<string>('');
+  const [listRevision, setListRevision] = useState(0);
+  const [listResult, setListResult] = useState<{
+    year: number;
+    projectId: string;
+    revision: number;
+    outcome: { items: BudgetItem[] } | { error: string };
+  }>();
+  const result = listResult?.year === selectedYear && listResult.projectId === selectedProjectIdFilter && listResult.revision === listRevision
+    ? listResult.outcome : undefined;
+  const isLoading = !result;
+  const budgetItems = result && 'items' in result ? result.items : NO_BUDGET_ITEMS;
+  const listError = result && 'error' in result ? result.error : null;
+  const [summaryRevision, setSummaryRevision] = useState(0);
+  const [summaryResult, setSummaryResult] = useState<{ revision: number; data: FinancialSummary | null }>();
+  const summary = summaryResult?.revision === summaryRevision ? summaryResult : undefined;
+  const financialSummary = summary?.data;
+  const summaryFailed = summary?.data === null;
 
   // 訊息提示
-  const [apiError, setApiError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   // Modal 狀態
@@ -80,70 +102,69 @@ export const BudgetItemsPanel: React.FC = () => {
   });
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
-  // 1. 載入參照主檔（專案、分案、廠商、財務彙總）與系統現行年度
+  // 載入參照主檔
   const loadReferenceData = useCallback(async () => {
-    try {
-      const [healthData, projectsData, subProjectsData, vendorsData, summaryData] = await Promise.all([
-        backendStorageService.health().catch(() => null),
-        backendStorageService.listProjects().catch(() => [] as Project[]),
-        backendStorageService.listSubProjects().catch(() => [] as SubProject[]),
-        backendStorageService.listVendors().catch(() => [] as Vendor[]),
-        backendStorageService.getFinancialSummary().catch(() => null),
-      ]);
-
-      if (healthData && healthData.currentYear) {
-        const parsedYear = parseInt(healthData.currentYear, 10);
-        if (Number.isInteger(parsedYear) && parsedYear > 2000) {
-          setCurrentYear(parsedYear);
-          setSelectedYear(parsedYear);
-        }
-      }
-
-      setProjects(projectsData);
-      setSubProjects(subProjectsData);
-      setVendors(vendorsData);
-      setFinancialSummary(summaryData);
-    } catch {
-      // 容錯處理：不中斷主畫面，後續由 loadBudgetItems 回報錯誤
-    }
+    const [projectsData, subProjectsData, vendorsData] = await Promise.allSettled([
+      backendStorageService.listProjects(),
+      backendStorageService.listSubProjects(),
+      backendStorageService.listVendors(),
+    ]);
+    if (projectsData.status === 'fulfilled') setProjects(projectsData.value);
+    if (subProjectsData.status === 'fulfilled') setSubProjects(subProjectsData.value);
+    if (vendorsData.status === 'fulfilled') setVendors(vendorsData.value);
   }, []);
 
-  // 2. 載入預算項目列表（依年度與專案篩選）
-  const loadBudgetItems = useCallback(async (year: number, projectIdFilter?: string) => {
-    setIsLoading(true);
-    setApiError(null);
-    try {
-      const payload: { year: number; projectId?: string } = { year };
-      if (projectIdFilter && projectIdFilter.trim() !== '') {
-        payload.projectId = projectIdFilter.trim();
-      }
-      const data = await backendStorageService.listBudgetItems(payload);
-      setBudgetItems(data);
-    } catch (err: any) {
-      if (err instanceof BackendApiError) {
-        setApiError(err.safeMessage);
-      } else {
-        setApiError('載入預算項目清單時發生錯誤，請稍後再試。');
-      }
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  // 初始化載入
   useEffect(() => {
     loadReferenceData();
   }, [loadReferenceData]);
 
-  // 當選擇的篩選年度或專案改變時重新載入預算清單
   useEffect(() => {
-    loadBudgetItems(selectedYear, selectedProjectIdFilter);
-  }, [loadBudgetItems, selectedYear, selectedProjectIdFilter]);
+    let current = true;
+    backendStorageService.health()
+      .then(health => {
+        const year = Number(health.currentYear);
+        if (current && Number.isInteger(year) && year >= 2000 && year <= 2100) setDefaultYear(year);
+      })
+      .catch(() => {
+        // 保留瀏覽器目前年度。
+      });
+    return () => { current = false; };
+  }, []);
 
-  // 重新整理全部資料
-  const handleRefresh = async () => {
-    await loadReferenceData();
-    await loadBudgetItems(selectedYear, selectedProjectIdFilter);
+  useEffect(() => {
+    let current = true;
+    const query = { year: selectedYear, projectId: selectedProjectIdFilter, revision: listRevision };
+    backendStorageService.listBudgetItems({ year: selectedYear, projectId: selectedProjectIdFilter || undefined })
+      .then(data => {
+        if (current) setListResult({ ...query, outcome: { items: data } });
+      })
+      .catch(error => {
+        const message = error instanceof BackendApiError ? error.safeMessage : '載入預算項目清單時發生錯誤，請稍後再試。';
+        if (current) setListResult({ ...query, outcome: { error: message } });
+      });
+    return () => { current = false; };
+  }, [selectedYear, selectedProjectIdFilter, listRevision]);
+
+  useEffect(() => {
+    let current = true;
+    backendStorageService.getFinancialSummary()
+      .then(data => {
+        if (current) setSummaryResult({ revision: summaryRevision, data });
+      })
+      .catch(() => {
+        if (current) setSummaryResult({ revision: summaryRevision, data: null });
+      });
+    return () => { current = false; };
+  }, [summaryRevision]);
+
+  const refreshSummary = () => setSummaryRevision(revision => revision + 1);
+  const refreshBudgetList = () => setListRevision(revision => revision + 1);
+
+  const handleRefresh = () => {
+    void loadReferenceData();
+    refreshBudgetList();
+    refreshSummary();
+    onRefreshDatabaseYears();
   };
 
   // 開啟新增 Modal
@@ -153,7 +174,7 @@ export const BudgetItemsPanel: React.FC = () => {
     const firstActiveProject = projects.find((p) => p.status === 'active') || projects[0];
 
     setFormData({
-      year: selectedYear || currentYear,
+      year: selectedYear,
       projectId: firstActiveProject ? firstActiveProject.projectId : '',
       subProjectId: '',
       subProjectName: '',
@@ -173,7 +194,7 @@ export const BudgetItemsPanel: React.FC = () => {
   // 開啟編輯 Modal
   const handleOpenEdit = (item: BudgetItem) => {
     setEditingItem(item);
-    const itemYear = parseInt(item.year, 10) || selectedYear || currentYear;
+    const itemYear = parseInt(item.year, 10) || selectedYear;
 
     setFormData({
       year: itemYear,
@@ -304,7 +325,6 @@ export const BudgetItemsPanel: React.FC = () => {
     if (!validateForm()) return;
 
     setIsSaving(true);
-    setApiError(null);
 
     try {
       const budgetNum = Number(formData.budgetAmount.replace(/,/g, '').trim()) || 0;
@@ -320,8 +340,8 @@ export const BudgetItemsPanel: React.FC = () => {
         subProjectId: formData.subProjectId || undefined,
         subProjectName: formData.subProjectName || undefined,
         itemName: formData.itemName.trim(),
-        vendorId: formData.vendorId || undefined,
-        vendorName: formData.vendorName || undefined,
+        vendorId: formData.vendorId,
+        vendorName: formData.vendorName,
         budgetAmount: budgetNum,
         terminatedAmount: termNum,
         status: formData.status || 'active',
@@ -335,11 +355,8 @@ export const BudgetItemsPanel: React.FC = () => {
       setSuccessMessage(editingItem ? '預算項目已儲存' : '預算項目新增成功');
       setTimeout(() => setSuccessMessage(null), 3000);
 
-      // 重新載入列表與財務資料
-      await handleRefresh();
-      if (selectedYear !== yearNum) {
-        setSelectedYear(yearNum);
-      }
+      setSelectedYear(yearNum);
+      handleRefresh();
     } catch (err: any) {
       if (err instanceof BackendApiError) {
         setFormErrors((prev) => ({
@@ -384,14 +401,7 @@ export const BudgetItemsPanel: React.FC = () => {
     });
   }, [budgetItems, searchQuery]);
 
-  // 可選年度清單（以 currentYear 為中心 +/- 3 年）
-  const yearOptions = useMemo(() => {
-    const list: number[] = [];
-    for (let y = currentYear + 1; y >= currentYear - 3; y--) {
-      list.push(y);
-    }
-    return list;
-  }, [currentYear]);
+  const yearOptions = getDatabaseYearOptions(databaseYears, selectedYear);
 
   // 分案名稱對照表
   const subProjectNameMap = useMemo(() => {
@@ -403,36 +413,22 @@ export const BudgetItemsPanel: React.FC = () => {
   return (
     <div className="space-y-4">
       {/* 頂部操作列：搜尋、年度篩選、專案篩選、重新載入、新增按鈕 */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+      <div className={masterToolbarClass}>
         <div className="flex flex-wrap items-center gap-3 flex-1">
           {/* 搜尋框 */}
-          <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜尋預算項目、專案、分案、廠商..."
-              className="w-full pl-9 pr-4 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
+          <MasterSearch value={searchQuery} onChange={setSearchQuery} label="搜尋預算項目" placeholder="搜尋預算項目、專案、分案或廠商" />
 
           {/* 年度選擇 */}
           <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm">
             <Calendar className="w-4 h-4 text-slate-500" />
-            <label className="text-xs font-semibold text-slate-600">年度：</label>
+            <label htmlFor="budget-list-year" className="text-xs font-semibold text-slate-600">年度</label>
             <select
+              id="budget-list-year"
               value={selectedYear}
-              onChange={(e) => setSelectedYear(Number(e.target.value))}
+              onChange={(e) => {
+                setSelectedYear(Number(e.target.value));
+                refreshBudgetList();
+              }}
               className="bg-transparent text-sm font-medium text-slate-800 outline-none cursor-pointer"
             >
               {yearOptions.map((y) => (
@@ -449,7 +445,10 @@ export const BudgetItemsPanel: React.FC = () => {
             <label className="text-xs font-semibold text-slate-600 flex-shrink-0">專案：</label>
             <select
               value={selectedProjectIdFilter}
-              onChange={(e) => setSelectedProjectIdFilter(e.target.value)}
+              onChange={(e) => {
+                setSelectedProjectIdFilter(e.target.value);
+                refreshBudgetList();
+              }}
               className="bg-transparent text-sm font-medium text-slate-800 outline-none truncate cursor-pointer"
             >
               <option value="">全部專案</option>
@@ -469,7 +468,7 @@ export const BudgetItemsPanel: React.FC = () => {
             onClick={handleRefresh}
             disabled={isLoading}
             className="p-2 border border-slate-300 rounded-lg text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition disabled:opacity-50"
-            title="重新載入"
+            title="重新整理"
           >
             <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
           </button>
@@ -477,7 +476,7 @@ export const BudgetItemsPanel: React.FC = () => {
           <button
             type="button"
             onClick={handleOpenCreate}
-            className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-semibold hover:bg-blue-700 transition shadow-sm"
+            className={masterAddButtonClass}
           >
             <Plus className="w-4 h-4" />
             <span>新增預算項目</span>
@@ -493,10 +492,11 @@ export const BudgetItemsPanel: React.FC = () => {
         </div>
       )}
 
-      {apiError && (
-        <div className="flex items-center gap-2 p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-sm">
-          <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-600" />
-          <span>{apiError}</span>
+      {summaryFailed && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          <AlertCircle aria-hidden="true" className="h-4 w-4 shrink-0" />
+          <p role="alert">暫時無法取得累計請款與剩餘預算。</p>
+          <button type="button" onClick={refreshSummary} className="font-semibold underline">重試財務彙總</button>
         </div>
       )}
 
@@ -506,6 +506,11 @@ export const BudgetItemsPanel: React.FC = () => {
           <div className="flex flex-col items-center justify-center py-16 text-slate-400">
             <Loader2 className="w-8 h-8 animate-spin mb-2 text-blue-600" />
             <p className="text-sm">載入預算項目資料中...</p>
+          </div>
+        ) : listError ? (
+          <div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
+            <p role="alert" className="text-sm text-rose-700">{listError}</p>
+            <button type="button" onClick={refreshBudgetList} className="text-sm font-semibold text-blue-700 underline">重試載入預算項目</button>
           </div>
         ) : filteredAndSortedItems.length === 0 ? (
           <div className="text-center py-16 text-slate-400">
@@ -545,8 +550,8 @@ export const BudgetItemsPanel: React.FC = () => {
                     const bAmount = item.budgetAmount || 0;
                     const tAmount = item.terminatedAmount || 0;
                     const fin = financialSummary?.budgetItems?.[item.budgetItemId];
-                    const claimedAmount = fin?.claimedAmount ?? 0;
-                    const remainingBudget = fin ? fin.remainingBudget : (bAmount - tAmount);
+                    const claimedAmount = fin?.claimedAmount;
+                    const remainingBudget = fin && getEffectiveBudget(bAmount, tAmount) - fin.claimedAmount;
                     const subName = item.subProjectName || (item.subProjectId ? subProjectNameMap.get(item.subProjectId) : '') || '未指定分案';
 
                     return (
@@ -600,18 +605,21 @@ export const BudgetItemsPanel: React.FC = () => {
                                 : 'bg-slate-100 text-slate-600 border border-slate-200'
                             }`}
                           >
-                            {item.status === 'active' ? '執行中' : '已結案'}
+                            {item.status === 'active' ? '進行中' : '已結案'}
                           </span>
                         </td>
                         <td className="py-3 px-2 text-center">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEdit(item)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 rounded-md transition"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                            <span>編輯</span>
-                          </button>
+                          <div className="flex flex-wrap items-center justify-center gap-1">
+                            <BudgetClaimSummaryButton budget={item} year={selectedYear} />
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEdit(item)}
+                              className="inline-flex items-center gap-1 whitespace-nowrap px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 rounded-md transition"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                              <span>編輯</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -624,10 +632,9 @@ export const BudgetItemsPanel: React.FC = () => {
             <div className="md:hidden divide-y divide-slate-100">
               {filteredAndSortedItems.map((item) => {
                 const bAmount = item.budgetAmount || 0;
-                const tAmount = item.terminatedAmount || 0;
                 const fin = financialSummary?.budgetItems?.[item.budgetItemId];
-                const claimedAmount = fin?.claimedAmount ?? 0;
-                const remainingBudget = fin ? fin.remainingBudget : (bAmount - tAmount);
+                const claimedAmount = fin?.claimedAmount;
+                const remainingBudget = fin && getEffectiveBudget(bAmount, item.terminatedAmount) - fin.claimedAmount;
                 const subName = item.subProjectName || (item.subProjectId ? subProjectNameMap.get(item.subProjectId) : '') || '未指定分案';
 
                 return (
@@ -653,7 +660,7 @@ export const BudgetItemsPanel: React.FC = () => {
                             : 'bg-slate-100 text-slate-600 border border-slate-200'
                         }`}
                       >
-                        {item.status === 'active' ? '執行中' : '已結案'}
+                        {item.status === 'active' ? '進行中' : '已結案'}
                       </span>
                     </div>
 
@@ -677,22 +684,23 @@ export const BudgetItemsPanel: React.FC = () => {
                       <div>
                         <div className="text-[10px] text-slate-400">累計請款</div>
                         <div className="font-mono text-xs text-slate-600 mt-0.5">
-                          NT$ {formatCurrency(claimedAmount)}
+                          {claimedAmount == null ? '—' : `NT$ ${formatCurrency(claimedAmount)}`}
                         </div>
                       </div>
                       <div>
                         <div className="text-[10px] text-blue-600 font-medium">剩餘預算</div>
                         <div className="font-mono text-xs font-semibold text-blue-700 mt-0.5">
-                          NT$ {formatCurrency(remainingBudget)}
+                          {remainingBudget == null ? '—' : `NT$ ${formatCurrency(remainingBudget)}`}
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex justify-end pt-1">
+                    <div className="flex gap-2 pt-1">
+                      <BudgetClaimSummaryButton budget={item} year={selectedYear} />
                       <button
                         type="button"
                         onClick={() => handleOpenEdit(item)}
-                        className="w-full flex items-center justify-center gap-1 py-2 text-xs font-medium text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-lg transition"
+                        className="flex flex-1 items-center justify-center gap-1 py-2 text-xs font-medium text-blue-700 hover:bg-blue-50 border border-blue-200 rounded-lg transition"
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                         <span>編輯預算項目</span>
@@ -953,7 +961,7 @@ export const BudgetItemsPanel: React.FC = () => {
                   disabled={isSaving}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none disabled:bg-slate-100"
                 >
-                  <option value="active">執行中</option>
+                  <option value="active">進行中</option>
                   <option value="closed">已結案</option>
                 </select>
               </div>
