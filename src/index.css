@@ -33,6 +33,11 @@ body {
     print-color-adjust: exact !important;
   }
 
+  /* 網頁漸層底色不列印，頁面留白維持純白 */
+  body > #root > div {
+    background: #ffffff !important;
+  }
+
   /* 隱藏主畫面標頭、導航、表單輸入區、頁尾操作列、提示訊息等所有不相關元素 */
   body > #root > div > header,
   body > #root > div > main,

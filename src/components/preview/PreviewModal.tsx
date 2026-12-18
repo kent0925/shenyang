@@ -103,7 +103,7 @@ export const PreviewModal: React.FC<Props> = ({
           <p className="text-xs leading-relaxed text-slate-600">
             「列印／另存 PDF」會開啟瀏覽器列印視窗。「下載 PDF」會直接下載單頁 A4。
           </p>
-          {type === 'payment' && <p className="text-xs text-slate-600 sm:hidden">預覽可左右滑動以查看完整表格。</p>}
+          <p className="text-xs text-slate-600 sm:hidden">預覽可左右滑動以查看完整表格。</p>
           {message && <p role="status" className="text-xs font-medium text-blue-800">{message}</p>}
         </div>
 

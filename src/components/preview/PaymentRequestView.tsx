@@ -31,12 +31,12 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
   const descLines = data.description ? data.description.split('\n') : [];
   const displayLinesCount = 16;
   const detailLines: React.ReactNode[] = isMulti ? [
-    <div key="detail-head" className="grid gap-1 font-bold text-[10px]" style={{ gridTemplateColumns: DETAIL_GRID }}>
+    <div key="detail-head" className="grid gap-1 font-bold text-[11px]" style={{ gridTemplateColumns: DETAIL_GRID }}>
       <span>【分案明細】分案</span><span>預算項目</span><span className="text-center">期次</span>
       <span className="text-right">本期請款</span><span className="text-right">本期實付</span><span className="text-right">累計請款</span>
     </div>,
     ...detailRows.map((row, index) => (
-      <div key={`detail-${index}`} className="grid gap-1 text-[10px]" style={{ gridTemplateColumns: DETAIL_GRID }}>
+      <div key={`detail-${index}`} className="grid gap-1 text-[11px]" style={{ gridTemplateColumns: DETAIL_GRID }}>
         <span className="truncate">{row.allocation.subProjectName || '—'}</span>
         <span className="truncate">{row.allocation.budgetItemName || (data.budgetType === 'unbudgeted' ? '無預算' : '—')}</span>
         <span className="text-center font-mono">{row.allocation.installment || '—'}</span>
@@ -56,7 +56,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
   return (
     <div
       id={id}
-      className="bg-white text-black px-7 py-3.5 mx-auto text-[11px] leading-normal border border-slate-300 shadow-sm print:border-none print:shadow-none print:w-full print:max-w-full print:p-0"
+      className="bg-white text-black px-7 py-3.5 mx-auto text-[13px] leading-normal border border-slate-300 shadow-sm print:border-none print:shadow-none print:w-full print:max-w-full print:p-0"
       style={{
         width: '794px',
         boxSizing: 'border-box',
@@ -84,7 +84,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
       </div>
 
       {/* 申請日 (Row 3) */}
-      <div className="flex justify-end mb-2.5 text-[11px]">
+      <div className="flex justify-end mb-2.5 text-[13px]">
         <span>申請日：</span>
         <span className="inline-block border-b border-black min-w-[28px] pb-0.5 text-center font-mono leading-none">{applyDateParts?.rocYear || '　'}</span>
         <span>年</span>
@@ -96,7 +96,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
 
       {/* 主表格 (Row 4-37) 嚴格100%對照母版Excel格位 (26欄 x 37列拓撲) */}
       {/* 邊框嚴格設定於 <td> 儲存格，每一列最右側 <td> 均包含 border-r border-black 確保右邊外框收邊完整封閉 */}
-      <table className="w-full border-collapse border border-black text-[11px] table-fixed">
+      <table className="w-full border-collapse border border-black text-[13px] table-fixed">
         <colgroup>
           <col style={{ width: '3.625%' }} />  {/* E: 付款明細 / 單據粘貼處 */}
           <col style={{ width: '4.000%' }} />  {/* F: 期次 / 本期 / 估驗 / 特殊要求 / 請款說明 */}
@@ -133,7 +133,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
             <td colSpan={11} className="border-r border-b border-black p-0.5 text-center font-bold align-middle">受款人/廠商</td>
             {/* Y4:Y16 申請部門 (跨13列，垂直均勻對齊) */}
             <td rowSpan={13} className="border-r border-b border-black p-0.5 text-center font-bold align-middle">
-              <div className="flex flex-col justify-around h-full py-4 text-[11px] leading-tight">
+              <div className="flex flex-col justify-around h-full py-4 text-[13px] leading-tight">
                 <span>申</span>
                 <span>請</span>
                 <span>部</span>
@@ -142,7 +142,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
             </td>
             {/* Z4:Z7 經辦 (跨4列) */}
             <td rowSpan={4} className="border-r border-b border-black p-0 text-center font-bold align-middle">
-              <div className="flex flex-col justify-center items-center h-full text-[11px] leading-relaxed tracking-widest">
+              <div className="flex flex-col justify-center items-center h-full text-[13px] leading-relaxed tracking-widest">
                 <span>經</span>
                 <span className="mt-3">辦</span>
               </div>
@@ -158,7 +158,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
             <td colSpan={11} className="border-r border-b border-black p-0.5 text-center align-middle font-medium">
               <div>{data.vendor}</div>
               {data.vendorTaxId?.trim() ? (
-                <div className="text-[10px] text-slate-700 font-mono">（統編：{data.vendorTaxId.trim()}）</div>
+                <div className="text-[11px] leading-none text-slate-700 font-mono">（統編：{data.vendorTaxId.trim()}）</div>
               ) : null}
             </td>
           </tr>
@@ -181,7 +181,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
           <tr className="h-[27px]">
             {/* Z8:Z10 複核 (跨3列) */}
             <td rowSpan={3} className="border-r border-b border-black p-0 text-center font-bold align-middle">
-              <div className="flex flex-col justify-center items-center h-full text-[11px] leading-relaxed tracking-widest">
+              <div className="flex flex-col justify-center items-center h-full text-[13px] leading-relaxed tracking-widest">
                 <span>複</span>
                 <span className="mt-2">核</span>
               </div>
@@ -214,7 +214,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
           <tr className="h-[27px]">
             {/* E11:E16 付款明細 (跨6列) */}
             <td rowSpan={6} className="border-r border-b border-black p-0 text-center font-bold align-middle">
-              <div className="flex flex-col justify-center items-center h-full text-[11px] leading-relaxed tracking-widest">
+              <div className="flex flex-col justify-center items-center h-full text-[13px] leading-relaxed tracking-widest">
                 <span>付</span>
                 <span className="mt-1">款</span>
                 <span className="mt-1">明</span>
@@ -222,19 +222,19 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
               </div>
             </td>
             {/* F11:F12 期次 (跨2列) */}
-            <td rowSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle">期次</td>
+            <td rowSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle text-[11px]">期次</td>
             {/* G11:G12 期次數值 (跨2列) */}
             <td rowSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle font-mono">
-              {isMulti ? <span className="text-[10px]">{data.installment}</span> : data.installment || '1'}
+              {isMulti ? <span className="text-[12px]">{data.installment}</span> : data.installment || '1'}
             </td>
             <td className="border-r border-b border-black p-0.5 text-center font-bold align-middle">（1）</td>
             <td colSpan={3} className="border-r border-b border-black p-0.5 text-center font-bold align-middle">（2）</td>
             <td colSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle">（3）</td>
             <td colSpan={6} className="border-r border-b border-black p-0.5 text-center font-bold align-middle">（4）</td>
-            <td colSpan={5} className="border-r border-b border-black p-0.5 text-center font-bold align-middle text-[9px] whitespace-nowrap tracking-tighter">（5）=(1)-(2)-(3)-(4)</td>
+            <td colSpan={5} className="border-r border-b border-black p-0.5 text-center font-bold align-middle text-[10.5px] whitespace-nowrap tracking-tighter">（5）=(1)-(2)-(3)-(4)</td>
             {/* Z11:Z16 主管 (跨6列) */}
             <td rowSpan={6} className="border-r border-b border-black p-0 text-center font-bold align-middle">
-              <div className="flex flex-col justify-center items-center h-full text-[11px] leading-relaxed tracking-widest">
+              <div className="flex flex-col justify-center items-center h-full text-[13px] leading-relaxed tracking-widest">
                 <span>主</span>
                 <span className="mt-4">管</span>
               </div>
@@ -244,7 +244,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
           </tr>
 
           {/* Row 12: 各金額欄位說明 */}
-          <tr className="h-[27px] text-[10px]">
+          <tr className="h-[27px] text-[12px]">
             <td className="border-r border-b border-black p-0.5 text-center font-bold align-middle">請款/驗收/預付額</td>
             <td colSpan={3} className="border-r border-b border-black p-0.5 text-center font-bold align-middle">保留金額</td>
             <td colSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle">預付款沖銷</td>
@@ -254,7 +254,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
 
           {/* Row 13: 本期金額列 (rs=2) */}
           <tr className="h-[27px]">
-            <td colSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle text-[10px]">本期</td>
+            <td colSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle text-[12px]">本期</td>
             <td rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono pr-2">{formatCurrency(data.currentAmount)}</td>
             <td colSpan={3} rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono pr-2">{formatCurrency(data.retentionAmount)}</td>
             <td colSpan={2} rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono pr-2">{formatCurrency(data.advanceDeduction)}</td>
@@ -264,12 +264,12 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
 
           {/* Row 14: 估驗/請款 */}
           <tr className="h-[27px]">
-            <td colSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle text-[10px]">估驗/請款</td>
+            <td colSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle text-[12px]">估驗/請款</td>
           </tr>
 
           {/* Row 15: 截至本期止金額列 (rs=2) */}
           <tr className="h-[27px]">
-            <td colSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle text-[10px]">截至本期止</td>
+            <td colSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle text-[12px]">截至本期止</td>
             <td rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono pr-2">{formatCurrency(cumulative.claim)}</td>
             <td colSpan={3} rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono pr-2">{formatCurrency(cumulative.retention)}</td>
             <td colSpan={2} rowSpan={2} className="border-r border-b border-black p-0.5 text-right align-middle font-mono pr-2">{formatCurrency(cumulative.advance)}</td>
@@ -279,14 +279,14 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
 
           {/* Row 16: 累計請款 */}
           <tr className="h-[27px]">
-            <td colSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle text-[10px]">累計請款</td>
+            <td colSpan={2} className="border-r border-b border-black p-0.5 text-center font-bold align-middle text-[12px]">累計請款</td>
           </tr>
 
           {/* Row 17: 預算管理 (Row 17-18) 列高設為32px，上下留白充足，徹底消除PDF文字切線 */}
           <tr className="h-[32px]">
             {/* E17:F18 預算管理 (跨2列) */}
             <td colSpan={2} rowSpan={2} className="border-r border-b border-black p-0 text-center font-bold align-middle">
-              <div className="flex flex-col justify-center items-center h-full text-[9px] leading-tight tracking-widest py-1">
+              <div className="flex flex-col justify-center items-center h-full text-[11px] leading-none py-0.5">
                 <span>預</span>
                 <span className="mt-0.5">算</span>
                 <span className="mt-0.5">管</span>
@@ -303,7 +303,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
             </td>
             {/* I17:I18 餘額或超支 (跨2列) */}
             <td rowSpan={2} className="border-r border-b border-black p-0 text-center font-bold align-middle">
-              <div className="flex flex-col justify-center items-center h-full text-[8px] leading-tight py-1">
+              <div className="flex flex-col justify-center items-center h-full text-[9.5px] leading-none py-0.5">
                 <span>餘</span>
                 <span className="mt-0.5">額</span>
                 <span className="mt-0.5">或</span>
@@ -317,7 +317,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
             </td>
             {/* M17:M18 預算查認者 (跨2列) */}
             <td rowSpan={2} className="border-r border-b border-black p-0 text-center font-bold align-middle">
-              <div className="flex flex-col justify-center items-center h-full text-[8px] leading-tight py-1">
+              <div className="flex flex-col justify-center items-center h-full text-[9.5px] leading-none py-0.5">
                 <span>預</span>
                 <span className="mt-0.5">算</span>
                 <span className="mt-0.5">查</span>
@@ -329,7 +329,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
             <td colSpan={6} rowSpan={2} className="border-r border-b border-black p-0.5 align-middle min-w-[70px]">&nbsp;</td>
             {/* T17:T18 會同驗收者 (跨2列) */}
             <td rowSpan={2} className="border-r border-b border-black p-0 text-center font-bold align-middle">
-              <div className="flex flex-col justify-center items-center h-full text-[8px] leading-tight py-1">
+              <div className="flex flex-col justify-center items-center h-full text-[9.5px] leading-none py-0.5">
                 <span>會</span>
                 <span className="mt-0.5">同</span>
                 <span className="mt-0.5">驗</span>
@@ -339,11 +339,11 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
             </td>
             {/* U17:X18 主管 (跨2列, 跨4欄，下方純白無任何橫線) */}
             <td colSpan={4} rowSpan={2} className="border-r border-b border-black p-1 text-left align-top">
-              <span className="font-bold text-[10px]">主　管</span>
+              <span className="font-bold text-[12px]">主　管</span>
             </td>
             {/* Y17:AD18 經辦 (跨2列, 跨6欄，包含最右收邊線 border-r) */}
             <td colSpan={6} rowSpan={2} className="border-r border-b border-black p-1 text-left align-top">
-              <span className="font-bold text-[10px]">經　辦</span>
+              <span className="font-bold text-[12px]">經　辦</span>
             </td>
           </tr>
 
@@ -363,10 +363,10 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
           </tr>
 
           {/* Row 20: 單據粘貼處 rs=18、特殊要求 rs=2、第1列核選項目、財務部簽認 rs=6、財務簽章 rs=6 */}
-          <tr className="h-[27px] text-[11px]">
+          <tr className="h-[27px] text-[12px]">
             {/* E20:E37 單據粘貼處 (跨18列，一路到底垂直均勻分布) */}
             <td rowSpan={18} className="border-r border-b border-black p-0.5 text-center font-bold align-middle">
-              <div className="flex flex-col justify-around h-full py-8 text-[11px] leading-relaxed">
+              <div className="flex flex-col justify-around h-full py-8 text-[13px] leading-relaxed">
                 <span>單</span>
                 <span>據</span>
                 <span>粘</span>
@@ -376,7 +376,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
             </td>
             {/* F20:F21 特殊要求 (跨2列) 字級設為9.5px，內距留白充裕，絕不卡線 */}
             <td rowSpan={2} className="border-r border-b border-black p-0 text-center font-bold align-middle">
-              <div className="flex flex-col justify-center items-center h-full text-[9.5px] leading-tight py-1">
+              <div className="flex flex-col justify-center items-center h-full text-[11px] leading-tight py-1">
                 <span>特</span>
                 <span className="mt-0.5">殊</span>
                 <span className="mt-0.5">要</span>
@@ -401,7 +401,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
             <td colSpan={4} className="border-r border-black p-0.5 align-middle whitespace-nowrap">請沖銷借支款</td>
             {/* Y20:Y25 財務部簽認 (跨6列，單一border-r border-b維持全表一致細線，不重複加粗) */}
             <td rowSpan={6} className="border-r border-b border-black p-0 text-center font-bold align-middle">
-              <div className="flex flex-col justify-center items-center h-full text-[11px] leading-relaxed tracking-widest">
+              <div className="flex flex-col justify-center items-center h-full text-[13px] leading-relaxed tracking-widest">
                 <span>財</span>
                 <span>務</span>
                 <span>部</span>
@@ -414,7 +414,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
           </tr>
 
           {/* Row 21: 特殊要求第2列 */}
-          <tr className="h-[27px] text-[11px]">
+          <tr className="h-[27px] text-[12px]">
             {/* G21: 方塊 */}
             <td className="border-b border-black p-0.5 text-center align-middle font-bold text-xs">{sr.noEndorse ? '☑' : '☐'}</td>
             {/* H21: 請勿禁止背書轉讓 */}
@@ -441,14 +441,14 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
           <tr className="h-[27px]">
             {/* F22:F37 請款說明 (跨16列) */}
             <td rowSpan={16} className="border-r border-b border-black p-0.5 text-center font-bold align-middle">
-              <div className="flex flex-col justify-around h-full py-6 text-[11px] leading-relaxed">
+              <div className="flex flex-col justify-around h-full py-6 text-[13px] leading-relaxed">
                 <span>請</span>
                 <span>款</span>
                 <span>說</span>
                 <span>明</span>
               </div>
             </td>
-            <td colSpan={18} className="desc-line-border px-2 py-0.5 align-middle text-[11px] whitespace-pre-wrap break-words">
+            <td colSpan={18} className="desc-line-border px-2 py-0.5 align-middle text-[13px] whitespace-pre-wrap break-words">
               {displayLines[0]}
             </td>
           </tr>
@@ -456,7 +456,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
           {/* Row 23-25: 說明行2-4 (右側財務簽章跨列中，無任何橫線滲透) */}
           {[1, 2, 3].map(idx => (
             <tr key={idx} className="h-[27px]">
-              <td colSpan={18} className="desc-line-border px-2 py-0.5 align-middle text-[11px] whitespace-pre-wrap break-words">
+              <td colSpan={18} className="desc-line-border px-2 py-0.5 align-middle text-[13px] whitespace-pre-wrap break-words">
                 {displayLines[idx]}
               </td>
             </tr>
@@ -464,12 +464,12 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
 
           {/* Row 26: 說明行5 + 總經理 (跨6列) + 總經理簽名空白格 (跨6列，包含最右收邊線 border-r) */}
           <tr className="h-[27px]">
-            <td colSpan={18} className="desc-line-border px-2 py-0.5 align-middle text-[11px] whitespace-pre-wrap break-words">
+            <td colSpan={18} className="desc-line-border px-2 py-0.5 align-middle text-[13px] whitespace-pre-wrap break-words">
               {displayLines[4]}
             </td>
             {/* Y26:Y31 總經理 (跨6列，單一border-r border-b維持全表一致細線) */}
             <td rowSpan={6} className="border-r border-b border-black p-0 text-center font-bold align-middle">
-              <div className="flex flex-col justify-center items-center h-full text-[11px] leading-relaxed tracking-widest">
+              <div className="flex flex-col justify-center items-center h-full text-[13px] leading-relaxed tracking-widest">
                 <span>總</span>
                 <span className="my-2">經</span>
                 <span>理</span>
@@ -482,7 +482,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
           {/* Row 27-31: 說明行6-10 (右側總經理簽名格跨列中，無任何橫線滲透) */}
           {[5, 6, 7, 8, 9].map(idx => (
             <tr key={idx} className="h-[27px]">
-              <td colSpan={18} className="desc-line-border px-2 py-0.5 align-middle text-[11px] whitespace-pre-wrap break-words">
+              <td colSpan={18} className="desc-line-border px-2 py-0.5 align-middle text-[13px] whitespace-pre-wrap break-words">
                 {displayLines[idx]}
               </td>
             </tr>
@@ -490,12 +490,12 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
 
           {/* Row 32: 說明行11 + 董事長 (跨6列) + 董事長簽名空白格 (跨6列，包含最右收邊線 border-r) */}
           <tr className="h-[27px]">
-            <td colSpan={18} className="desc-line-border px-2 py-0.5 align-middle text-[11px] whitespace-pre-wrap break-words">
+            <td colSpan={18} className="desc-line-border px-2 py-0.5 align-middle text-[13px] whitespace-pre-wrap break-words">
               {displayLines[10]}
             </td>
             {/* Y32:Y37 董事長 (跨6列，單一border-r border-b維持全表一致細線) */}
             <td rowSpan={6} className="border-r border-b border-black p-0 text-center font-bold align-middle">
-              <div className="flex flex-col justify-center items-center h-full text-[11px] leading-relaxed tracking-widest">
+              <div className="flex flex-col justify-center items-center h-full text-[13px] leading-relaxed tracking-widest">
                 <span>董</span>
                 <span className="my-2">事</span>
                 <span>長</span>
@@ -508,7 +508,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
           {/* Row 33-37: 說明行12-16 (右側董事長簽名格跨列中，無任何橫線滲透) */}
           {[11, 12, 13, 14, 15].map((idx, i) => (
             <tr key={idx} className="h-[27px]">
-              <td colSpan={18} className={`px-2 py-0.5 align-middle text-[11px] whitespace-pre-wrap break-words ${i === 4 ? "border-r border-b border-black" : "desc-line-border"}`}>
+              <td colSpan={18} className={`px-2 py-0.5 align-middle text-[13px] whitespace-pre-wrap break-words ${i === 4 ? "border-r border-b border-black" : "desc-line-border"}`}>
                 {displayLines[idx]}
               </td>
             </tr>
@@ -517,7 +517,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
       </table>
 
       {/* 表單編號腳註 (Row 38) */}
-      <div className="flex justify-end mt-1 text-[10px] font-mono">
+      <div className="flex justify-end mt-1 text-[12px] font-mono">
         FM0302-1
       </div>
     </div>
