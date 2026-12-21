@@ -14,13 +14,23 @@ import { SealApprovalView } from './components/preview/SealApprovalView';
 import { PaymentRequestView } from './components/preview/PaymentRequestView';
 import { createInitialSealApprovalData, SealApprovalData } from './models/sealApproval';
 import { createInitialPaymentRequestData, PaymentRequestData } from './models/paymentRequest';
-import type { FormRecord } from './models/backend';
+import type { ClaimOutcomeStatus, FormRecord } from './models/backend';
 import { storageService } from './services/storage';
 import { deserializeSealApproval, deserializePaymentRequest, extractYearFromDate } from './services/formAdapters';
 import { getSealApprovalBaseFilename, getPaymentRequestBaseFilename } from './utils/filename';
 import { validateTaxId } from './services/companyLookup';
 import { parseSafeAmount } from './services/budgetUsage';
-import { findDuplicateHistoricalClaims, hasHistoricalClaimScope, loadPaymentHistory, preparePaymentHistory } from './services/paymentHistory';
+import {
+  applyClaimOutcomes,
+  findDuplicateHistoricalClaims,
+  findUnconfirmedClaims,
+  findUnconfirmedScopeClaims,
+  hasHistoricalClaimScope,
+  loadPaymentHistory,
+  preparePaymentHistory,
+  type UnconfirmedClaim,
+} from './services/paymentHistory';
+import { ClaimConfirmationDialog } from './components/forms/ClaimConfirmationDialog';
 import { rememberOpenedForm } from './services/recentForms';
 import { findDuplicateAllocationIndexes, getExtraAllocations, hasMultipleAllocations, type PaymentPrevious } from './services/paymentAllocations';
 import { validatePaymentHierarchy, PaymentValidationMode } from './services/paymentValidation';
@@ -82,6 +92,21 @@ const PanelFallback: React.FC = () => (
 );
 
 const taipeiYear = new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'Asia/Taipei' });
+const taipeiDate = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Taipei' });
+/** 開啟請款單時回頭確認的月數（本月以前） */
+const CLAIM_CONFIRM_LOOKBACK_MONTHS = 3;
+
+function shiftMonth(month: string, delta: number): string {
+  const [year, value] = month.split('-').map(Number);
+  const index = year * 12 + (value - 1) + delta;
+  return `${Math.floor(index / 12)}-${String(index % 12 + 1).padStart(2, '0')}`;
+}
+
+interface ClaimReview {
+  claims: UnconfirmedClaim[];
+  reason: string;
+  resolve: (outcomes: Record<string, ClaimOutcomeStatus> | null) => void;
+}
 const FIRST_HISTORICAL_DATE = '1901-01-01';
 
 const MainApp: React.FC = () => {
@@ -324,12 +349,68 @@ const MainApp: React.FC = () => {
     setPaymentData(data => data.installment === installment ? data : { ...data, installment });
   }, [currentPaymentFormId, installmentManuallyEdited]);
 
+  // 前期請款結果確認對話框（勾選成功 → 再次確認 → 寫入）
+  const [claimReview, setClaimReview] = useState<ClaimReview | null>(null);
+  // 本次開啟網頁內選擇「稍後再確認」的單，不重複詢問
+  const deferredClaimIds = useRef(new Set<string>());
+  const askClaimOutcomes = useCallback((claims: UnconfirmedClaim[], reason: string) => {
+    const pending = claims.filter(claim => !deferredClaimIds.current.has(claim.formId));
+    if (!pending.length) return Promise.resolve(null);
+    return new Promise<Record<string, ClaimOutcomeStatus> | null>(resolve => setClaimReview({ claims: pending, reason, resolve }));
+  }, []);
+  const confirmClaimOutcomes = async (outcomes: Record<string, ClaimOutcomeStatus>) => {
+    try {
+      await backendStorageService.setFormStatuses({
+        items: Object.entries(outcomes).map(([formId, status]) => ({ formId, status })),
+      });
+    } catch (error) {
+      throw new Error(error instanceof BackendApiError ? error.safeMessage : '更新請款結果失敗，請稍後再試。');
+    }
+    claimReview?.resolve(outcomes);
+    setClaimReview(null);
+    const rejected = Object.values(outcomes).filter(status => status === 'rejected').length;
+    setStatusMessage(`已確認前期請款：成功 ${Object.keys(outcomes).length - rejected} 筆、退回 ${rejected} 筆`);
+  };
+  const deferClaimOutcomes = () => {
+    claimReview?.claims.forEach(claim => deferredClaimIds.current.add(claim.formId));
+    claimReview?.resolve(null);
+    setClaimReview(null);
+  };
+
+  // 次月打開請款單時，確認近幾個月已送出但尚未確認結果的請款（每次開啟網頁一次）
+  const monthlyClaimCheckDone = useRef(false);
+  useEffect(() => {
+    if (activeTab !== 'payment' || isHistoricalPayment || monthlyClaimCheckDone.current) return;
+    monthlyClaimCheckDone.current = true;
+    const currentMonth = taipeiDate.format(new Date()).slice(0, 7);
+    const fromMonth = shiftMonth(currentMonth, -CLAIM_CONFIRM_LOOKBACK_MONTHS);
+    backendStorageService.listForms({
+      formType: 'payment_request',
+      year: Number(currentMonth.slice(0, 4)),
+      includePreviousYears: fromMonth.slice(0, 4) !== currentMonth.slice(0, 4),
+    }).then(forms => {
+      const claims = findUnconfirmedClaims(forms, currentMonth, fromMonth);
+      if (claims.length) void askClaimOutcomes(claims, '已進入新的月份，');
+    }).catch(() => {
+      // 讀取失敗不影響填單；存檔前計算前期累計時仍會再確認同範圍的請款。
+      monthlyClaimCheckDone.current = false;
+    });
+  }, [activeTab, isHistoricalPayment, askClaimOutcomes]);
+
   const preparePaymentOutput = async () => {
     setStatusMessage('正在讀取前期請款紀錄...');
     const prepared = await preparePaymentHistory(
       paymentData,
       currentPaymentFormId || undefined,
-      !currentPaymentFormId && !installmentManuallyEdited
+      !currentPaymentFormId && !installmentManuallyEdited,
+      async (forms, data) => {
+        const claims = findUnconfirmedScopeClaims(data, forms, currentPaymentFormId || undefined);
+        if (!claims.length) return forms;
+        setStatusMessage('請先確認前期請款結果…');
+        const outcomes = await askClaimOutcomes(claims, '計算本期的期次與前期累計前，');
+        setStatusMessage('正在讀取前期請款紀錄...');
+        return outcomes ? applyClaimOutcomes(forms, outcomes) : forms;
+      }
     );
     // PDF 直接讀取目前的 DOM，因此必須先更新期次和金額。
     flushSync(() => {
@@ -911,6 +992,16 @@ const MainApp: React.FC = () => {
           databaseYears={databaseYears}
           onOpenForm={handleOpenForm}
           onDismiss={() => setIsOpenSavedForm(false)}
+        />
+      )}
+
+      {claimReview && (
+        <ClaimConfirmationDialog
+          key={claimReview.claims.map(claim => claim.formId).join()}
+          claims={claimReview.claims}
+          reason={claimReview.reason}
+          onConfirm={confirmClaimOutcomes}
+          onLater={deferClaimOutcomes}
         />
       )}
 

@@ -17,7 +17,7 @@ const vendor = { vendorId: 'VEN-1', vendorName: '測試工程行', isActive: tru
 
 // 前期：一張已送審的合併請款單（A 第1期 100,000、B 第1期 50,000）
 const previousMulti = {
-  ...project, ...subA, ...vendor, formId: 'FRM-2026-000001', formType: 'payment_request', status: 'submitted',
+  ...project, ...subA, ...vendor, formId: 'FRM-2026-000001', formType: 'payment_request', status: 'approved',
   createdAt: '2026-11-01', updatedAt: '2026-11-01', version: 1, budgetType: 'budgeted',
   budgetItemId: budgetA.budgetItemId, amount: 150000,
   payloadJson: JSON.stringify({

@@ -12,7 +12,7 @@ const vendor = { vendorId: 'VEN-1', vendorName: '測試工程行', isActive: tru
 
 function payment(formId, installment, applyDate, amount, overrides = {}) {
   return {
-    ...project, ...subProject, ...vendor, formId, formType: 'payment_request', status: 'submitted',
+    ...project, ...subProject, ...vendor, formId, formType: 'payment_request', status: 'approved', // 已確認成功，避免前期確認對話框介入累計測試
     createdAt: applyDate, updatedAt: applyDate, version: 1, budgetType: 'budgeted',
     budgetItemId: budget.budgetItemId, amount, ...overrides,
     payloadJson: JSON.stringify({

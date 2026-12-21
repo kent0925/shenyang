@@ -321,6 +321,13 @@ export interface ListFormsPayload {
   status?: string;
 }
 
+/** 前期請款結果確認：approved = 請款成功、rejected = 退回 */
+export type ClaimOutcomeStatus = 'approved' | 'rejected';
+
+export interface SetFormStatusesPayload {
+  items: Array<{ formId: string; status: ClaimOutcomeStatus }>;
+}
+
 export interface GetFormPayload {
   formId: string;
   year?: number | string;

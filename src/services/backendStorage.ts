@@ -23,6 +23,7 @@ import type {
   ListFormsPayload,
   GetFormPayload,
   SaveFormPayload,
+  SetFormStatusesPayload,
   BackendHealthData,
   ArchiveFormFilesPayload,
   ArchiveFormFilesResult,
@@ -152,6 +153,13 @@ export class BackendStorageService {
    */
   async saveForm(payload: SaveFormPayload): Promise<FormRecord> {
     return backendClient.request<FormRecord, SaveFormPayload>('saveForm', payload);
+  }
+
+  /**
+   * 批次確認前期請款結果（成功／退回），只改狀態、不遞增版本
+   */
+  async setFormStatuses(payload: SetFormStatusesPayload): Promise<Array<{ formId: string; status: string }>> {
+    return backendClient.request<Array<{ formId: string; status: string }>, SetFormStatusesPayload>('setFormStatuses', payload);
   }
 
   /**

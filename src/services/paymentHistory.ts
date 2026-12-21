@@ -240,6 +240,80 @@ export function sumPreviousPayments(
   return total;
 }
 
+/** 已送出、尚未確認是否請款成功的前期請款單 */
+export interface UnconfirmedClaim {
+  formId: string;
+  applyDate: string;
+  projectName: string;
+  subProjectName: string;
+  vendorName: string;
+  installment: string;
+  amount: number;
+}
+
+function claimMonth(form: FormRecord, snapshot: Partial<PaymentRequestData>): string {
+  return normalizeApplicationDate(snapshot.applyDate || form.createdAt).slice(0, 7);
+}
+
+function toUnconfirmedClaim(form: FormRecord, snapshot: Partial<PaymentRequestData>): UnconfirmedClaim {
+  return {
+    formId: form.formId,
+    applyDate: normalizeApplicationDate(snapshot.applyDate || form.createdAt),
+    projectName: form.projectName || snapshot.project || '',
+    subProjectName: form.subProjectName || snapshot.subProjectName || '',
+    vendorName: form.vendorName || snapshot.vendor || '',
+    installment: normalize(snapshot.installment),
+    amount: parsePaymentAmount(form.amount) ?? parsePaymentAmount(snapshot.currentAmount) ?? 0,
+  };
+}
+
+const isUnconfirmed = (form: FormRecord) =>
+  form.formType === 'payment_request' && normalize(form.status).toLowerCase() === 'submitted';
+
+/**
+ * 次月開啟請款單時要確認的請款：申請月份在 [fromMonth, beforeMonth) 之間且仍為「已送出」。
+ * 月份格式為 YYYY-MM。
+ */
+export function findUnconfirmedClaims(forms: FormRecord[], beforeMonth: string, fromMonth = ''): UnconfirmedClaim[] {
+  return forms
+    .filter(isUnconfirmed)
+    .map(form => ({ form, snapshot: readSnapshot(form) }))
+    .filter(({ form, snapshot }) => {
+      const month = claimMonth(form, snapshot);
+      return Boolean(month) && month < beforeMonth && month >= fromMonth;
+    })
+    .map(({ form, snapshot }) => toUnconfirmedClaim(form, snapshot))
+    .sort((a, b) => a.applyDate.localeCompare(b.applyDate) || a.formId.localeCompare(b.formId));
+}
+
+/**
+ * 計算本張請款的前期累計前要確認的請款：同公司／專案／廠商／預算（或合約）範圍內、
+ * 申請月份早於本張，且仍為「已送出」。合併請款會檢查每個分案。
+ */
+export function findUnconfirmedScopeClaims(data: PaymentRequestData, forms: FormRecord[], currentFormId?: string): UnconfirmedClaim[] {
+  const currentMonth = normalizeApplicationDate(data.applyDate).slice(0, 7);
+  if (!currentMonth) return [];
+  const unconfirmed = forms.filter(isUnconfirmed);
+  const found = new Map<string, UnconfirmedClaim>();
+  for (const allocation of allocationsOf(data)) {
+    const scope = scopeForAllocation(data, allocation);
+    if (!hasPaymentHistoryScope(scope)) continue;
+    for (const { form, snapshot } of matchingPaymentSnapshots(scope, unconfirmed, currentFormId)) {
+      const month = claimMonth(form, snapshot);
+      if (!month || month >= currentMonth || found.has(form.formId)) continue;
+      // 合併請款展開後會有多筆同 formId，金額以整張單為準。
+      const whole = unconfirmed.find(item => item.formId === form.formId) || form;
+      found.set(form.formId, toUnconfirmedClaim(whole, readSnapshot(whole)));
+    }
+  }
+  return [...found.values()].sort((a, b) => a.applyDate.localeCompare(b.applyDate) || a.formId.localeCompare(b.formId));
+}
+
+/** 將確認結果套用到已讀取的紀錄，不必重新向後端讀取 */
+export function applyClaimOutcomes(forms: FormRecord[], outcomes: Record<string, string>): FormRecord[] {
+  return forms.map(form => outcomes[form.formId] ? { ...form, status: outcomes[form.formId] } : form);
+}
+
 export function loadPaymentHistory(year: number, projectId?: string): Promise<FormRecord[]> {
   return backendStorageService.listForms({
     formType: 'payment_request',
@@ -252,7 +326,9 @@ export function loadPaymentHistory(year: number, projectId?: string): Promise<Fo
 export async function preparePaymentHistory(
   data: PaymentRequestData,
   currentFormId?: string,
-  useSuggestedInstallment = false
+  useSuggestedInstallment = false,
+  /** 讀到前期紀錄後、計算期次與累計前呼叫；可讓使用者確認前期結果並回傳更新後的紀錄 */
+  reviewHistory?: (forms: FormRecord[], data: PaymentRequestData) => Promise<FormRecord[]>
 ): Promise<{ data: PaymentRequestData; previous?: PaymentPrevious }> {
   const scopes = allocationsOf(data).map(allocation => scopeForAllocation(data, allocation));
   const needsHistory = scopes.some(scope =>
@@ -262,7 +338,8 @@ export async function preparePaymentHistory(
   }
 
   const year = Math.max(extractYearFromDate(data.applyDate), getFormStorageYear(data.applyDate, currentFormId));
-  const forms = await loadPaymentHistory(year, data.projectId);
+  const loaded = await loadPaymentHistory(year, data.projectId);
+  const forms = reviewHistory ? await reviewHistory(loaded, data) : loaded;
   if (!hasMultipleAllocations(data)) {
     const installment = useSuggestedInstallment ? suggestNextInstallment(data, forms) : data.installment;
     const preparedData = installment === data.installment ? data : { ...data, installment };

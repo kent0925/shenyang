@@ -1580,7 +1580,7 @@ function handleSaveForm(payload) {
       var updatedObj = {
         formId: existingObj.formId,
         formType: payload.formType || existingObj.formType,
-        status: payload.status || existingObj.status,
+        status: resolveUpdatedFormStatus(existingObj.status, payload.status),
         createdAt: existingObj.createdAt,
         updatedAt: getCurrentTimestamp(),
         createdBy: payload.createdBy !== undefined ? payload.createdBy : existingObj.createdBy,
@@ -1702,6 +1702,87 @@ function findChildFolderByName(parentFolder, name) {
     }
   }
   return null;
+}
+
+/**
+ * 重新存檔時的狀態：已確認成功（approved）或已付款（paid）的請款不因重存被改回「已送出」；
+ * 已退回（rejected）的請款重新存檔代表重新送出，回到 submitted 等待確認。
+ */
+function resolveUpdatedFormStatus(existingStatus, requestedStatus) {
+  var existing = String(existingStatus || '').toLowerCase();
+  var requested = requestedStatus ? String(requestedStatus).trim() : '';
+  if (!requested) return existingStatus;
+  if (requested === 'submitted' && (existing === 'approved' || existing === 'paid')) return existingStatus;
+  return requested;
+}
+
+var CONFIRMABLE_FORM_STATUSES = { approved: true, rejected: true };
+
+/**
+ * 批次確認請款結果：approved = 請款成功、rejected = 退回（不計入前期累計、期次與預算）。
+ * 只更新 status 與 updatedAt，不遞增 version、不重跑預算檢查。
+ * @param {Object} payload { items: [{ formId, status }] }
+ */
+function handleSetFormStatuses(payload) {
+  var items = payload && payload.items;
+  if (!Array.isArray(items) || items.length === 0) throw createApiError('VALIDATION_ERROR', '請提供要更新的表單');
+  if (items.length > 200) throw createApiError('VALIDATION_ERROR', '一次最多更新 200 筆表單');
+
+  var byYear = {};
+  var seen = {};
+  items.forEach(function (item) {
+    var formId = item && item.formId ? String(item.formId).trim() : '';
+    var status = item && item.status ? String(item.status).trim().toLowerCase() : '';
+    var match = formId.match(/^FRM-(\d{4})-/);
+    if (!match) throw createApiError('VALIDATION_ERROR', '無效的表單編號: ' + formId);
+    if (!CONFIRMABLE_FORM_STATUSES[status]) throw createApiError('VALIDATION_ERROR', '無效的請款結果: ' + status);
+    if (seen[formId]) throw createApiError('VALIDATION_ERROR', '表單編號重複: ' + formId);
+    seen[formId] = true;
+    (byYear[match[1]] = byYear[match[1]] || []).push({ formId: formId, status: status });
+  });
+
+  var lock = null;
+  if (typeof LockService !== 'undefined' && LockService.getScriptLock) {
+    try {
+      lock = LockService.getScriptLock();
+      if (lock) lock.waitLock(30000);
+    } catch (lockErr) {
+      throw createApiError('INTERNAL_ERROR', '系統資料庫忙碌中，請稍候重試');
+    }
+  }
+
+  try {
+    var numCols = SCHEMAS[SHEETS.FORMS].columns.length;
+    var pending = [];
+    // 先全部驗證再寫入，任何一筆不合法就整批不更新。
+    Object.keys(byYear).forEach(function (year) {
+      var yearSs = getYearDatabase(Number(year), true);
+      var sheet = yearSs && yearSs.getSheetByName(SHEETS.FORMS);
+      if (!sheet) throw createApiError('NOT_FOUND', '找不到表單年度資料庫: ' + year);
+      byYear[year].forEach(function (item) {
+        var rowIndex = findRowIndexById(sheet, item.formId);
+        if (rowIndex === -1) throw createApiError('NOT_FOUND', '找不到表單: ' + item.formId);
+        var obj = rowToObject(SHEETS.FORMS, sheet.getRange(rowIndex, 1, 1, numCols).getValues()[0]);
+        if (obj.formType !== 'payment_request') throw createApiError('VALIDATION_ERROR', '只有請款單可以確認請款結果: ' + item.formId);
+        var current = String(obj.status || '').toLowerCase();
+        if (current === 'paid' || current === 'cancelled') throw createApiError('VALIDATION_ERROR', '此請款已付款或作廢，不可變更: ' + item.formId);
+        pending.push({ sheet: sheet, rowIndex: rowIndex, obj: obj, status: item.status });
+      });
+    });
+
+    var now = getCurrentTimestamp();
+    return pending.map(function (entry) {
+      entry.obj.status = entry.status;
+      entry.obj.updatedAt = now;
+      var row = objectToRow(SHEETS.FORMS, entry.obj);
+      entry.sheet.getRange(entry.rowIndex, 1, 1, row.length).setValues([row]);
+      return { formId: entry.obj.formId, status: entry.obj.status };
+    });
+  } finally {
+    if (lock) {
+      try { lock.releaseLock(); } catch (ignore) {}
+    }
+  }
 }
 
 /**

@@ -107,6 +107,18 @@ function readApplicationDate(record: FormRecord): string {
   }
 }
 
+const CLAIM_STATUS_LABELS: Record<string, { label: string; className: string }> = {
+  submitted: { label: '待確認', className: 'bg-slate-100 text-slate-700' },
+  approved: { label: '請款成功', className: 'bg-emerald-50 text-emerald-700' },
+  rejected: { label: '退回', className: 'bg-amber-100 text-amber-800' },
+  paid: { label: '已付款', className: 'bg-blue-50 text-blue-700' },
+};
+
+const ClaimStatusBadge: React.FC<{ status?: string }> = ({ status }) => {
+  const info = CLAIM_STATUS_LABELS[String(status || '').toLowerCase()];
+  return info ? <span className={`rounded px-1.5 text-xs font-semibold ${info.className}`}>{info.label}</span> : null;
+};
+
 export const FormRecordsPanel: React.FC<Props> = ({ onOpenForm, databaseYears, viewState, setViewState }) => {
   const { selectedYear, selectedType, filterState, showAdvancedFilters, highlightedFormId } = viewState;
   const [listRevision, setListRevision] = useState(0);
@@ -652,6 +664,7 @@ export const FormRecordsPanel: React.FC<Props> = ({ onOpenForm, databaseYears, v
                           <p className="font-semibold text-slate-900">{display?.title}</p>
                           <p className="mt-1 flex flex-wrap gap-x-2 text-xs text-slate-600">
                             <span>{isSeal ? '用印／簽呈' : '請款單'}</span><span className="font-mono">{record.formId}</span>
+                            {!isSeal && <ClaimStatusBadge status={record.status} />}
                             {highlighted && <span className="font-semibold text-blue-800">剛補登</span>}
                           </p>
                         </td>
@@ -792,6 +805,7 @@ export const FormRecordsPanel: React.FC<Props> = ({ onOpenForm, databaseYears, v
                         <span className="font-mono text-xs font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
                           {record.formId}
                         </span>
+                        {!isSeal && <ClaimStatusBadge status={record.status} />}
                         <span
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold ${
                             isSeal

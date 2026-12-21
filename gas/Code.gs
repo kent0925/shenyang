@@ -188,6 +188,10 @@ function doPost(e) {
         resultData = handleSaveForm(payload);
         break;
 
+      case 'setFormStatuses':
+        resultData = handleSetFormStatuses(payload);
+        break;
+
       case 'archiveFormFiles':
         resultData = handleArchiveFormFiles(payload);
         break;
