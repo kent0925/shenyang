@@ -14,6 +14,7 @@ interface Props {
 
 const DETAIL_GRID = '1.5fr 1.7fr 0.55fr 1.15fr 1.15fr 1.25fr';
 const SPLIT_GRID = '1fr 1.6fr 1.2fr 1.2fr';
+const SPLIT_NOTE_GRID = '0.95fr 1.35fr 2.2fr 1fr 0.9fr';
 
 export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmounts, id = 'payment-request-view' }) => {
   // 合併多分案時，主表金額欄位填所有分案合計，分案明細放在請款說明區最上方。
@@ -51,14 +52,17 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
   ] : [];
   const splitRows = paymentSplitRows(rawData);
   if (splitRows.length) {
+    const hasNote = splitRows.some(row => row.note);
+    const gridTemplateColumns = hasNote ? SPLIT_NOTE_GRID : SPLIT_GRID;
     detailLines.push(
-      <div key="split-head" className="grid gap-1 font-bold text-[11px]" style={{ gridTemplateColumns: SPLIT_GRID }}>
-        <span>【分次付款】</span><span>付款方式</span><span className="text-right">金額</span><span className="text-right">到期日</span>
+      <div key="split-head" className="grid gap-1 font-bold text-[11px]" style={{ gridTemplateColumns }}>
+        <span>【分次付款】</span><span>付款方式</span>{hasNote && <span>事項</span>}<span className="text-right">金額</span><span className="text-right">到期日</span>
       </div>,
       ...splitRows.map((row, index) => (
-        <div key={`split-${index}`} className="grid gap-1 text-[11px]" style={{ gridTemplateColumns: SPLIT_GRID }}>
+        <div key={`split-${index}`} className="grid gap-1 text-[11px]" style={{ gridTemplateColumns }}>
           <span className="pl-1.5">{row.label}</span>
           <span>{row.method}</span>
+          {hasNote && <span>{row.note || '—'}</span>}
           <span className="text-right font-mono">{row.amount}</span>
           <span className="text-right font-mono">{row.dueDate}</span>
         </div>

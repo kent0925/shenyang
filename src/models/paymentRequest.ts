@@ -44,6 +44,7 @@ export type PaymentSplitMethod = 'wireTransfer' | 'cashiersCheck' | 'postDatedCh
 /** 分次付款中的一次付款。 */
 export interface PaymentSplit {
   method: PaymentSplitMethod;
+  note?: string;            // 事項（選填，如訂金、完工尾款）
   amount: string;
   dueDate: string;          // YYYY-MM-DD（遠期支票必填）
 }

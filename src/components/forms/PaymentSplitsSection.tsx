@@ -32,7 +32,7 @@ export const PaymentSplitsSection: React.FC<Props> = ({ data, onChange, errors, 
   return (
     <div className="mt-3 space-y-3 border-t border-slate-100 pt-3 sm:pl-6">
       <p className="text-xs text-slate-600">
-        每次付款各填方式、金額與到期日，合計須等於本期實付金額。列印時明細會印在請款說明區，表單的付款到期日填最早一筆。
+        每次付款各填方式、事項、金額與到期日，合計須等於本期實付金額。列印時明細會印在請款說明區，表單的付款到期日填最早一筆。
       </p>
 
       {splits.map((split, index) => {
@@ -55,7 +55,7 @@ export const PaymentSplitsSection: React.FC<Props> = ({ data, onChange, errors, 
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <label className="block text-xs text-slate-600">
                 <span className="mb-1 block">付款方式</span>
                 <select
@@ -65,6 +65,17 @@ export const PaymentSplitsSection: React.FC<Props> = ({ data, onChange, errors, 
                 >
                   {Object.entries(PAYMENT_SPLIT_METHODS).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
                 </select>
+              </label>
+              <label className="block text-xs text-slate-600">
+                <span className="mb-1 block">事項（選填）</span>
+                <input
+                  type="text"
+                  maxLength={20}
+                  placeholder="例如：訂金、完工尾款"
+                  value={split.note ?? ''}
+                  onChange={e => updateSplit(index, { note: e.target.value })}
+                  className={inputClass}
+                />
               </label>
               <div>
                 <div className="mb-1 flex items-center justify-between text-xs text-slate-600">

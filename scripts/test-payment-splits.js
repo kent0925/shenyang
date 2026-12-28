@@ -33,6 +33,7 @@ try {
   assert.ok(splits.validatePaymentSplits({ ...base, paymentSplits: [split('wireTransfer', '900')] }).paymentSplits, '至少兩次');
   assert.ok(splits.validatePaymentSplits({ ...base, paymentSplits: [split('wireTransfer', '1000'), split('wireTransfer', '-100')] })['paymentSplits.1.amount']);
   assert.ok(splits.validatePaymentSplits({ ...base, paymentSplits: [split('postDatedCheck', '400'), split('wireTransfer', '500')] })['paymentSplits.0.dueDate']);
+  assert.deepEqual(splits.paymentSplitLines(ok).slice(0, 2), ['【分次付款】次別｜付款方式｜金額｜到期日', '第 1 次｜遠期支票｜399.9｜116/1/31'], '沒填事項時維持原欄位');
   const multi = { ...base, extraAllocations: [{ currentAmount: '100' }], paymentSplits: [split('wireTransfer', '600'), split('wireTransfer', '400')] };
   assert.deepEqual(splits.validatePaymentSplits(multi), {}, '合併多分案以全部分案實付合計比對');
   const restore = data => deserializePaymentRequest({ formType: 'payment_request', payloadJson: serializePaymentRequest(data).payloadJson });
@@ -69,6 +70,7 @@ try {
   await page.getByRole('radio', { name: '分次付款' }).check();
   const first = page.getByRole('group', { name: '第 1 次付款' });
   const second = page.getByRole('group', { name: '第 2 次付款' });
+  await first.getByLabel('事項').fill('簽約訂金');
   await first.getByLabel('金額 *').fill('500000');
   await first.getByLabel('到期日').fill('2026-12-31');
   await second.getByLabel('付款方式').selectOption('postDatedCheck');
@@ -91,15 +93,15 @@ try {
   const view = page.locator('#modal-payment-view');
   await view.waitFor();
   const rows = await view.locator('td.desc-line-border').allTextContents();
-  assert.deepEqual(rows.slice(0, 4), ['【分次付款】付款方式金額到期日', '第 1 次匯款500,000115/12/31', '第 2 次遠期支票515,035116/1/31', '1.依合約付款']);
+  assert.deepEqual(rows.slice(0, 4), ['【分次付款】付款方式事項金額到期日', '第 1 次匯款簽約訂金500,000115/12/31', '第 2 次遠期支票—515,035116/1/31', '1.依合約付款']);
   if (process.env.SHOT) await view.screenshot({ path: `${process.env.SHOT}-view.png` });
 
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: '下載 Excel', exact: true }).click();
   const zip = await JSZip.loadAsync(await readFile(await (await download).path()));
   const xml = await zip.file('xl/worksheets/sheet1.xml').async('text') + (await zip.file('xl/sharedStrings.xml')?.async('text') ?? '');
-  assert.ok(xml.includes('第 1 次｜匯款｜500,000｜115/12/31'));
-  assert.ok(xml.includes('第 2 次｜遠期支票｜515,035｜116/1/31'));
+  assert.ok(xml.includes('第 1 次｜匯款｜簽約訂金｜500,000｜115/12/31'));
+  assert.ok(xml.includes('第 2 次｜遠期支票｜—｜515,035｜116/1/31'));
   for (const [id, checked] of [[4, true], [5, true], [3, false]]) {
     const prop = await zip.file(`xl/ctrlProps/ctrlProp${id}.xml`).async('text');
     assert.equal(/checked="Checked"/.test(prop), checked, `Excel 核取方塊 ${id}`);
@@ -110,7 +112,7 @@ try {
   await page.getByRole('button', { name: '存檔並歸檔', exact: true }).click();
   await expect.poll(() => lastSaved?.amount, { timeout: 20000 }).toBe(1015035);
   assert.deepEqual(JSON.parse(lastSaved.payloadJson).paymentSplits, [
-    split('wireTransfer', '500,000', '2026-12-31'), split('postDatedCheck', '515,035', '2027-01-31'),
+    { ...split('wireTransfer', '500,000', '2026-12-31'), note: '簽約訂金' }, split('postDatedCheck', '515,035', '2027-01-31'),
   ]);
   console.log('PASS save: one form, full claim amount and split payload');
   assert.deepEqual(errors, []);

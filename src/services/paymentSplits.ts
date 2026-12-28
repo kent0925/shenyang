@@ -23,6 +23,7 @@ export function getPaymentSplits(data: { paymentSplits?: unknown }): PaymentSpli
     .filter(item => item && typeof item === 'object')
     .map(item => ({
       method: Object.prototype.hasOwnProperty.call(PAYMENT_SPLIT_METHODS, item.method) ? item.method : 'wireTransfer',
+      ...(item.note ? { note: String(item.note) } : {}),
       amount: String(item.amount ?? ''),
       dueDate: String(item.dueDate ?? ''),
     }));
@@ -96,6 +97,7 @@ export function applyPaymentSplits(data: PaymentRequestData): PaymentRequestData
 export interface PaymentSplitRow {
   label: string;
   method: string;
+  note: string;
   amount: string;
   dueDate: string;
 }
@@ -106,6 +108,7 @@ export function paymentSplitRows(data: PaymentRequestData): PaymentSplitRow[] {
     return {
       label: `第 ${index + 1} 次`,
       method: PAYMENT_SPLIT_METHODS[split.method],
+      note: (split.note ?? '').trim(),
       amount: formatCurrency(split.amount) || '0',
       dueDate: date ? `${date.rocYear}/${date.month}/${date.day}` : '—',
     };
@@ -122,8 +125,10 @@ export function paymentSplitLineCount(data: PaymentRequestData): number {
 export function paymentSplitLines(data: PaymentRequestData): string[] {
   const rows = paymentSplitRows(data);
   if (!rows.length) return [];
+  // 全部都沒填事項時不印該欄
+  const hasNote = rows.some(row => row.note);
   return [
-    '【分次付款】次別｜付款方式｜金額｜到期日',
-    ...rows.map(row => [row.label, row.method, row.amount, row.dueDate].join('｜')),
+    `【分次付款】次別｜付款方式｜${hasNote ? '事項｜' : ''}金額｜到期日`,
+    ...rows.map(row => [row.label, row.method, ...(hasNote ? [row.note || '—'] : []), row.amount, row.dueDate].join('｜')),
   ];
 }
