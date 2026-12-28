@@ -12,7 +12,7 @@ import { ATTACHMENT_PARTIAL_FAILURE } from './services/formAttachments';
 import { PreviewModal } from './components/preview/PreviewModal';
 import { SealApprovalView } from './components/preview/SealApprovalView';
 import { PaymentRequestView } from './components/preview/PaymentRequestView';
-import { getPaymentSplits, validatePaymentSplits } from './services/paymentSplits';
+import { buildSplitRequest, getPaymentSplits, validatePaymentSplits } from './services/paymentSplits';
 import { createInitialSealApprovalData, SealApprovalData } from './models/sealApproval';
 import { createInitialPaymentRequestData, PaymentRequestData } from './models/paymentRequest';
 import type { ClaimOutcomeStatus, FormRecord } from './models/backend';
@@ -38,7 +38,7 @@ import { validatePaymentHierarchy, PaymentValidationMode } from './services/paym
 import { backendStorageService } from './services/backendStorage';
 import { BackendApiError } from './services/backendClient';
 import { blobToBase64, downloadBlob } from './utils/fileBlob';
-import { getDatabaseYearOptions } from './utils/date';
+import { formatLocalDate, getDatabaseYearOptions } from './utils/date';
 import { DEFAULT_FILTER_STATE } from './utils/formRecordsFilter';
 import { SaveProgress, type SaveProgressState, type SaveStepState } from './components/layout/SaveProgress';
 import {
@@ -198,6 +198,10 @@ const MainApp: React.FC = () => {
   const [archiveError, setArchiveError] = useState<string | null>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const closePreview = useCallback(() => setIsPreviewOpen(false), []);
+  // 由已存檔請款單產生的單次付款請款單：只供列印與下載，不寫入後端
+  const [splitRequest, setSplitRequest] = useState<{ index: number; data: PaymentRequestData; previous: PaymentPrevious } | null>(null);
+  const editSplitRequest = (fields: Partial<PaymentRequestData>) =>
+    setSplitRequest(current => current && { ...current, data: { ...current.data, ...fields } });
   const [isProcessing, setProcessingState] = useState(false);
   const processingRef = useRef(false);
   const setIsProcessing = (busy: boolean) => {
@@ -441,6 +445,49 @@ const MainApp: React.FC = () => {
       alert('無法讀取前期請款紀錄，請稍後再試。');
     } finally {
       setStatusMessage(null);
+      setIsProcessing(false);
+    }
+  };
+
+  // 分次付款：以已存檔的內容產生單次付款請款單，不受畫面上未存檔的修改影響
+  const handleCreateSplitRequest = async (index: number) => {
+    if (processingRef.current || !currentPaymentFormId) return;
+    const source = savedPaymentData.current;
+    if (!getPaymentSplits(source)[index] || Object.keys(validatePaymentSplits(source)).length) {
+      alert('這次付款尚未存檔，請先存檔後再產生請款單。');
+      return;
+    }
+    setIsProcessing(true);
+    setStatusMessage('正在讀取前期請款紀錄...');
+    try {
+      const { previous } = await preparePaymentHistory(source, currentPaymentFormId);
+      const request = buildSplitRequest(source, index, currentPaymentFormId, previous);
+      setSplitRequest({ index, ...request, data: { ...request.data, applyDate: formatLocalDate() } });
+    } catch {
+      alert('無法讀取前期請款紀錄，請稍後再試。');
+    } finally {
+      setStatusMessage(null);
+      setIsProcessing(false);
+    }
+  };
+
+  const handleDownloadSplitRequest = async (format: 'xlsx' | 'pdf') => {
+    if (processingRef.current || !splitRequest) return;
+    const { data, previous, index } = splitRequest;
+    const filename = `${getPaymentRequestBaseFilename(data.project, data.vendor, data.applyDate)}_第${index + 1}次付款.${format}`;
+    setIsProcessing(true);
+    setStatusMessage('正在產生檔案...');
+    try {
+      const element = document.getElementById('modal-payment-view');
+      if (!element) throw new Error('找不到列印渲染容器');
+      downloadBlob(format === 'xlsx'
+        ? await generatePaymentRequestExcel(data, previous)
+        : await generatePdfFromElement(element, filename), filename);
+      setStatusMessage('檔案已開始下載！');
+    } catch (err: any) {
+      alert(`產生檔案失敗：${err.message || err}`);
+      setStatusMessage(null);
+    } finally {
       setIsProcessing(false);
     }
   };
@@ -936,7 +983,7 @@ const MainApp: React.FC = () => {
   const canRetryAttachments = isFormTab && !historicalPaymentActive && Boolean(attachments.pendingAttachmentRetry[activeTab]?.attachments.length);
   const canRetryArchive = !isProcessing && !archiveError && pendingArchive?.formType === activeTab;
   const retryStatus = canRetryAttachments ? ATTACHMENT_PARTIAL_FAILURE : canRetryArchive ? '表單已儲存，檔案待歸檔。' : null;
-  const currentStatus = !isPreviewOpen && (statusMessage || retryStatus);
+  const currentStatus = !isPreviewOpen && !splitRequest && (statusMessage || retryStatus);
   const attachmentStatus = currentStatus === ATTACHMENT_PARTIAL_FAILURE;
   const statusContent = currentStatus && (
     <>
@@ -1069,6 +1116,7 @@ const MainApp: React.FC = () => {
                   installmentManuallyEdited={installmentManuallyEdited}
                   onInstallmentChange={changePaymentInstallment}
                   onOverBudgetChange={setIsPaymentOverBudget}
+                  onCreateSplitRequest={handleCreateSplitRequest}
                 />
               </>
             )}
@@ -1206,6 +1254,47 @@ const MainApp: React.FC = () => {
         onDownloadExcel={handleDownloadExcel}
         onDownloadPdf={handleDownloadPdf}
       />
+
+      {splitRequest && (
+        <PreviewModal
+          isOpen
+          onClose={() => setSplitRequest(null)}
+          busy={isProcessing}
+          message={statusMessage}
+          type="payment"
+          title={`第 ${splitRequest.index + 1} 次付款請款單`}
+          sealData={sealData}
+          paymentData={splitRequest.data}
+          previousPaymentAmounts={splitRequest.previous}
+          onDownloadExcel={() => handleDownloadSplitRequest('xlsx')}
+          onDownloadPdf={() => handleDownloadSplitRequest('pdf')}
+        >
+          {/* 避免輸入法按 Esc 時關閉視窗並遺失說明 */}
+          <div className="grid gap-2 sm:grid-cols-[10rem_1fr]" onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}>
+            <label className="text-xs font-semibold text-slate-700">
+              申請日期
+              <input
+                type="date"
+                value={splitRequest.data.applyDate}
+                onChange={event => editSplitRequest({ applyDate: event.target.value })}
+                className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-sm font-normal"
+              />
+            </label>
+            <label className="text-xs font-semibold text-slate-700">
+              請款說明
+              <textarea
+                rows={3}
+                value={splitRequest.data.description}
+                onChange={event => editSplitRequest({ description: event.target.value })}
+                className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-sm font-normal"
+              />
+            </label>
+          </div>
+          <p className="text-xs font-semibold text-amber-800">
+            此單依 {currentPaymentFormId} 產生，只供列印送簽，系統不會保存。關閉前請先下載。
+          </p>
+        </PreviewModal>
+      )}
 
       {/* 背景隱藏列印容器（用於產生高品質 PDF，不干擾畫面） */}
       <div className="no-print pointer-events-none fixed left-0 top-0 -z-50 w-[820px] bg-white opacity-0">

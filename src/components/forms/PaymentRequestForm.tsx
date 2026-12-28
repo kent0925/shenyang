@@ -51,6 +51,7 @@ interface Props {
   installmentManuallyEdited: boolean;
   onInstallmentChange: (installment: string, source: 'manual' | 'automatic') => void;
   onOverBudgetChange?: (isOver: boolean) => void;
+  onCreateSplitRequest?: (index: number) => void;
 }
 
 const EMPTY_PROJECT_FORMS: FormRecord[] = [];
@@ -86,6 +87,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
   installmentManuallyEdited,
   onInstallmentChange,
   onOverBudgetChange,
+  onCreateSplitRequest,
 }) => {
   const [showHistoricalDetails, setShowHistoricalDetails] = useState(false);
   const [isEditingCurrentAmount, setIsEditingCurrentAmount] = useState(false);
@@ -2426,7 +2428,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
               <span className="text-sm font-bold text-slate-800">分次付款</span>
             </label>
             {activeGroup === 'split' && (
-              <PaymentSplitsSection data={data} onChange={onChange} errors={errors} canAdd={detailLineCount < 16} />
+              <PaymentSplitsSection data={data} onChange={onChange} errors={errors} canAdd={detailLineCount < 16} onCreateRequest={currentFormId ? onCreateSplitRequest : undefined} />
             )}
           </div>
         </div>

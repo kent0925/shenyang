@@ -8,7 +8,7 @@
 import type { PaymentRequestData, PaymentSplit, PaymentSplitMethod } from '../models/paymentRequest';
 import { parseDateParts } from '../utils/date';
 import { calculatePaymentAmounts, formatCurrency, parsePaymentAmount } from '../utils/format';
-import { allocationsOf } from './paymentAllocations';
+import { addPaymentAmounts, allocationsOf, combinePaymentAllocations, hasMultipleAllocations, type PaymentPrevious } from './paymentAllocations';
 
 export const PAYMENT_SPLIT_METHODS: Record<PaymentSplitMethod, string> = {
   wireTransfer: '匯款',
@@ -113,6 +113,49 @@ export function paymentSplitRows(data: PaymentRequestData): PaymentSplitRow[] {
       dueDate: date ? `${date.rocYear}/${date.month}/${date.day}` : '—',
     };
   });
+}
+
+/**
+ * 由已存檔的請款單產生「第 N 次付款」的請款單，僅供列印。
+ * 原單已請足全額，因此本期只列該次付款金額，累計則為原單前期累計加上到該次為止的付款，不會重複計算。
+ */
+export function buildSplitRequest(
+  source: PaymentRequestData,
+  index: number,
+  sourceFormId: string,
+  previous?: PaymentPrevious,
+): { data: PaymentRequestData; previous: PaymentPrevious } {
+  const splits = getPaymentSplits(source);
+  const split = splits[index];
+  if (!split) throw new Error('找不到這次付款的明細');
+
+  const combined = combinePaymentAllocations(source);
+  const total = calculatePaymentAmounts(combined);
+  const amount = parsePaymentAmount(split.amount) ?? 0;
+  const later = splits.slice(index + 1).reduce((sum, item) => sum + toCents(parsePaymentAmount(item.amount) ?? 0), 0) / 100;
+  const base = addPaymentAmounts([previous, total]);
+  const applyDate = parseDateParts(source.applyDate);
+  const dateText = applyDate ? `${applyDate.rocYear}/${applyDate.month}/${applyDate.day} 申請，` : '';
+  const note = split.note?.trim();
+
+  return {
+    data: {
+      ...applyPaymentSplits({ ...combined, paymentSplits: [split] }),
+      installment: hasMultipleAllocations(source) ? '見原單' : source.installment,
+      extraAllocations: undefined,
+      paymentSplits: undefined,
+      currentAmount: split.amount,
+      retentionAmount: '',
+      advanceDeduction: '',
+      penaltyDiscount: '',
+      description: [
+        `1.依原請款單 ${sourceFormId}（${dateText}實付總額 ${formatCurrency(total.payable)} 元，分 ${splits.length} 次付款）辦理。`,
+        `2.本次申請第 ${index + 1} 次付款${note ? `（${note}）` : ''}，計新台幣 ${formatCurrency(amount)} 元整。`,
+        '3.檢附原請款單影本。',
+      ].join('\n'),
+    },
+    previous: { ...base, claim: (toCents(base.claim) - toCents(amount) - toCents(later)) / 100 },
+  };
 }
 
 /** 請款說明區的分次付款明細行數（表頭 1 行 + 每次 1 行）。 */

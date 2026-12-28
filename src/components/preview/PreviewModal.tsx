@@ -17,6 +17,9 @@ interface Props {
   previousPaymentAmounts?: PaymentPrevious;
   onDownloadExcel: () => void;
   onDownloadPdf: () => void;
+  title?: string;
+  /** 顯示在工具列下方、可調整列印內容的欄位 */
+  children?: React.ReactNode;
 }
 
 const actionBase = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-center text-xs font-semibold disabled:opacity-50';
@@ -34,6 +37,8 @@ export const PreviewModal: React.FC<Props> = ({
   previousPaymentAmounts,
   onDownloadExcel,
   onDownloadPdf,
+  title,
+  children,
 }) => {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -80,7 +85,7 @@ export const PreviewModal: React.FC<Props> = ({
         <div className="no-print space-y-2.5 border-b border-slate-200 bg-slate-50 p-3 sm:px-5">
           <div className="flex items-center justify-between gap-3">
             <h2 ref={titleRef} tabIndex={-1} id="form-preview-title" className="font-bold text-slate-900">
-              {type === 'seal' ? '用印／簽呈預覽' : '請款單預覽'}
+              {title ?? (type === 'seal' ? '用印／簽呈預覽' : '請款單預覽')}
             </h2>
             <button type="button" aria-label="關閉預覽" onClick={onClose} className="rounded-lg p-2 text-slate-600 hover:bg-slate-200">
               <X aria-hidden="true" className="h-5 w-5" />
@@ -103,6 +108,7 @@ export const PreviewModal: React.FC<Props> = ({
           <p className="text-xs leading-relaxed text-slate-600">
             「列印／另存 PDF」會開啟瀏覽器列印視窗。「下載 PDF」會直接下載單頁 A4。
           </p>
+          {children}
           <p className="text-xs text-slate-600 sm:hidden">預覽可左右滑動以查看完整表格。</p>
           {message && <p role="status" className="text-xs font-medium text-blue-800">{message}</p>}
         </div>

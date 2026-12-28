@@ -36,6 +36,9 @@ try {
   assert.deepEqual(splits.paymentSplitLines(ok).slice(0, 2), ['【分次付款】次別｜付款方式｜金額｜到期日', '第 1 次｜遠期支票｜399.9｜116/1/31'], '沒填事項時維持原欄位');
   const multi = { ...base, extraAllocations: [{ currentAmount: '100' }], paymentSplits: [split('wireTransfer', '600'), split('wireTransfer', '400')] };
   assert.deepEqual(splits.validatePaymentSplits(multi), {}, '合併多分案以全部分案實付合計比對');
+  const firstRequest = splits.buildSplitRequest({ ...ok, paymentSplits: [...ok.paymentSplits] }, 0, 'FRM-1', { claim: 500, retention: 50, advance: 0, penalty: 0 });
+  assert.equal(firstRequest.data.currentAmount, '399.9');
+  assert.deepEqual(firstRequest.previous, { claim: 600, retention: 150, advance: 0, penalty: 0 }, '累計含前期與保留款，扣除後面次數');
   const restore = data => deserializePaymentRequest({ formType: 'payment_request', payloadJson: serializePaymentRequest(data).payloadJson });
   assert.deepEqual(restore(ok).paymentSplits, ok.paymentSplits);
   assert.equal(restore(base).paymentSplits, undefined, '舊單沒有分次付款');
@@ -49,8 +52,10 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   page.on('dialog', dialog => dialog.accept());
   let lastSaved;
+  const actions = [];
   await page.route('**/api/backend', async route => {
     const { action, payload } = route.request().postDataJSON();
+    actions.push(action);
     if (action === 'saveForm') lastSaved = payload;
     const data = {
       listProjects: [project], listSubProjects: [sub], listBudgetItems: [budget], listVendors: [vendor],
@@ -115,6 +120,41 @@ try {
     { ...split('wireTransfer', '500,000', '2026-12-31'), note: '簽約訂金' }, split('postDatedCheck', '515,035', '2027-01-31'),
   ]);
   console.log('PASS save: one form, full claim amount and split payload');
+  // 由已存檔的單產生第 2 次付款請款單
+  const create = page.getByRole('button', { name: '產生第 2 次付款請款單' });
+  await expect(create).toBeEnabled({ timeout: 20000 });
+  await expect(page.getByRole('button', { name: '存檔並歸檔', exact: true })).toBeEnabled({ timeout: 20000 });
+  const before = actions.length;
+  await create.click();
+  const dialog = page.getByRole('dialog', { name: '第 2 次付款請款單' });
+  await expect(dialog.getByLabel('申請日期')).toHaveValue('2026-12-10');
+  await expect(view.getByRole('cell', { name: '515,035', exact: true })).toHaveCount(2);
+  await expect(view.getByRole('cell', { name: '1,015,035', exact: true })).toHaveCount(3);
+  await expect(view.getByRole('cell', { name: '984,965', exact: true })).toBeVisible();
+  await expect(view).not.toContainText('【分次付款】');
+  await expect(view).toContainText('1.依原請款單 FRM-2026-000010（115/12/10 申請，實付總額 1,015,035 元，分 2 次付款）辦理。');
+  await dialog.getByLabel('請款說明').fill('1.已完工，申請第 2 次付款');
+  await expect(view).toContainText('1.已完工，申請第 2 次付款');
+  if (process.env.SHOT) await dialog.screenshot({ path: `${process.env.SHOT}-second.png` });
+  const save = async name => {
+    const waiting = page.waitForEvent('download');
+    await dialog.getByRole('button', { name, exact: true }).click();
+    const file = await waiting;
+    assert.match(file.suggestedFilename(), /_第2次付款\.(xlsx|pdf)$/);
+    await expect(dialog.getByRole('button', { name, exact: true })).toBeEnabled();
+    return readFile(await file.path());
+  };
+  const secondXml = await (await JSZip.loadAsync(await save('下載 Excel'))).file('xl/worksheets/sheet1.xml').async('text');
+  assert.match(secondXml, /<c r="H13"[^>]*>.*?<v>515035<\/v>/);
+  assert.match(secondXml, /SUM\(H13,500000\)/);
+  const pdf = await save('下載 PDF');
+  assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+  if (process.env.SHOT) await (await import('node:fs/promises')).writeFile(`${process.env.SHOT}-second.pdf`, pdf);
+  await dialog.getByRole('button', { name: '關閉預覽' }).click();
+  assert.deepEqual(actions.slice(before).filter(action => !action.startsWith('list')), [], '不可寫入後端');
+  await expect(page.locator('#payment-current-amount')).toHaveValue('1,015,035');
+  await expect(first.getByLabel('金額 *')).toHaveValue('500,000');
+  console.log('PASS second payment: printable request, correct cumulative, no writes and original unchanged');
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

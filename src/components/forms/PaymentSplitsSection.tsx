@@ -1,5 +1,5 @@
 import React from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { FileText, Plus, Trash2 } from 'lucide-react';
 import type { PaymentRequestData, PaymentSplit, PaymentSplitMethod } from '../../models/paymentRequest';
 import {
   getPaymentSplits, isCheckMethod, PAYMENT_SPLIT_METHODS, summarizePaymentSplits, validatePaymentSplits,
@@ -11,11 +11,13 @@ interface Props {
   onChange: React.Dispatch<React.SetStateAction<PaymentRequestData>>;
   errors: Record<string, string>;
   canAdd: boolean;
+  /** 已存檔的表單才可由各次付款產生請款單 */
+  onCreateRequest?: (index: number) => void;
 }
 
 const inputClass = 'w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm focus:ring-2 focus:ring-blue-500 bg-white';
 
-export const PaymentSplitsSection: React.FC<Props> = ({ data, onChange, errors, canAdd }) => {
+export const PaymentSplitsSection: React.FC<Props> = ({ data, onChange, errors, canAdd, onCreateRequest }) => {
   const splits = getPaymentSplits(data);
   const { payable, assigned, remaining } = summarizePaymentSplits(data);
   const liveErrors = validatePaymentSplits(data);
@@ -33,6 +35,7 @@ export const PaymentSplitsSection: React.FC<Props> = ({ data, onChange, errors, 
     <div className="mt-3 space-y-3 border-t border-slate-100 pt-3 sm:pl-6">
       <p className="text-xs text-slate-600">
         每次付款各填方式、事項、金額與到期日，合計須等於本期實付金額。列印時明細會印在請款說明區，表單的付款到期日填最早一筆。
+        {onCreateRequest ? '「產生請款單」可印出單次付款的請款單，不會更改本單或增加請款金額。' : '存檔後可另外產生各次付款的請款單。'}
       </p>
 
       {splits.map((split, index) => {
@@ -44,6 +47,17 @@ export const PaymentSplitsSection: React.FC<Props> = ({ data, onChange, errors, 
           <div key={index} role="group" aria-label={label} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
             <div className="mb-2 flex items-center justify-between">
               <span className="text-xs font-bold text-slate-800">{label}</span>
+              <div className="flex items-center gap-3">
+              {onCreateRequest && (
+                <button
+                  type="button"
+                  aria-label={`產生${label}請款單`}
+                  onClick={() => onCreateRequest(index)}
+                  className="inline-flex items-center gap-1 rounded border border-blue-200 bg-white px-2 py-1 text-xs font-semibold text-blue-800 hover:bg-blue-50"
+                >
+                  <FileText className="h-3.5 w-3.5" /> 產生請款單
+                </button>
+              )}
               {splits.length > 2 && (
                 <button
                   type="button"
@@ -54,6 +68,7 @@ export const PaymentSplitsSection: React.FC<Props> = ({ data, onChange, errors, 
                   <Trash2 className="h-3.5 w-3.5" /> 移除
                 </button>
               )}
+              </div>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <label className="block text-xs text-slate-600">
