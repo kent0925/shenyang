@@ -15,6 +15,7 @@ import { getExtraAllocations, totalCurrentAmount } from './paymentAllocations';
 import { getPaymentSplits } from './paymentSplits';
 import type { SaveFormPayload, FormRecord } from '../models/backend';
 import { restoreStoredTaxId } from './companyLookup';
+import { normalizeBankFields } from '../utils/bankFields';
 import { parsePaymentAmount } from '../utils/format';
 
 /**
@@ -196,13 +197,17 @@ export function deserializePaymentRequest(record: FormRecord): PaymentRequestDat
   }
 
   try {
-    const raw = typeof record.payloadJson === 'string'
+    const parsed = typeof record.payloadJson === 'string'
       ? JSON.parse(record.payloadJson)
       : record.payloadJson;
 
-    if (!raw || typeof raw !== 'object') {
+    if (!parsed || typeof parsed !== 'object') {
       throw new Error('表單資料格式無效');
     }
+
+    // 舊單可能帶入試算表的數字型別銀行欄位
+    const raw = normalizeBankFields(parsed);
+    if (raw.bankAccount) raw.bankAccount = normalizeBankFields(raw.bankAccount);
 
     const resolvedBudgetItemId = raw.budgetItemId || record.budgetItemId || '';
     // 若無 budgetItemId 且未明確指定，向後相容設為 unbudgeted

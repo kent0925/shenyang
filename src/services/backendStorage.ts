@@ -8,6 +8,7 @@
 
 import { backendClient } from './backendClient';
 import { restoreStoredTaxId } from './companyLookup';
+import { normalizeBankFields } from '../utils/bankFields';
 import type {
   Project,
   SaveProjectPayload,
@@ -39,6 +40,16 @@ import type {
   AnnualBillingReport,
   FinancialSummary,
 } from '../models/backend';
+
+/** 試算表會把純數字欄位以數字回傳；進入前端前統一轉為文字。 */
+function normalizeVendor(vendor: Vendor): Vendor {
+  return {
+    ...normalizeBankFields(vendor),
+    vendorName: String(vendor.vendorName ?? ''),
+    taxId: restoreStoredTaxId(vendor.taxId),
+    ...(Array.isArray(vendor.bankAccounts) ? { bankAccounts: vendor.bankAccounts.map(normalizeBankFields) } : {}),
+  };
+}
 
 export class BackendStorageService {
   /**
@@ -79,14 +90,14 @@ export class BackendStorageService {
    */
   async listVendors(): Promise<Vendor[]> {
     const vendors = await backendClient.request<Vendor[]>('listVendors');
-    return vendors.map(vendor => ({ ...vendor, taxId: restoreStoredTaxId(vendor.taxId) }));
+    return vendors.map(normalizeVendor);
   }
 
   /**
    * 新增或更新廠商主檔
    */
   async saveVendor(payload: SaveVendorPayload): Promise<Vendor> {
-    return backendClient.request<Vendor, SaveVendorPayload>('saveVendor', payload);
+    return normalizeVendor(await backendClient.request<Vendor, SaveVendorPayload>('saveVendor', payload));
   }
 
   /**
