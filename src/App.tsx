@@ -12,6 +12,7 @@ import { ATTACHMENT_PARTIAL_FAILURE } from './services/formAttachments';
 import { PreviewModal } from './components/preview/PreviewModal';
 import { SealApprovalView } from './components/preview/SealApprovalView';
 import { PaymentRequestView } from './components/preview/PaymentRequestView';
+import { getPaymentSplits, validatePaymentSplits } from './services/paymentSplits';
 import { createInitialSealApprovalData, SealApprovalData } from './models/sealApproval';
 import { createInitialPaymentRequestData, PaymentRequestData } from './models/paymentRequest';
 import type { ClaimOutcomeStatus, FormRecord } from './models/backend';
@@ -311,8 +312,11 @@ const MainApp: React.FC = () => {
         }
       }
 
+      // 分次付款的合計與各次欄位；啟用時由各次付款取代單一付款方式
+      Object.assign(newErrors, validatePaymentSplits(paymentData));
+
       // 遠期支票兌現條件驗證
-      if (paymentData.specialRequirements.postDatedCheck) {
+      if (!getPaymentSplits(paymentData).length && paymentData.specialRequirements.postDatedCheck) {
         const sr = paymentData.specialRequirements;
         if (!sr.chequeTimingMode || !['immediate', 'days', 'date'].includes(sr.chequeTimingMode)) {
           newErrors.chequeTerms = '請選擇遠期支票兌現條件（即期／天數／指定兌現日期）';

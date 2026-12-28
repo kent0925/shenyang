@@ -39,6 +39,15 @@ export interface PaymentAllocation {
   penaltyDiscount: string;  // (4) 罰扣
 }
 
+export type PaymentSplitMethod = 'wireTransfer' | 'cashiersCheck' | 'postDatedCheck' | 'offsetBorrowing';
+
+/** 分次付款中的一次付款。 */
+export interface PaymentSplit {
+  method: PaymentSplitMethod;
+  amount: string;
+  dueDate: string;          // YYYY-MM-DD（遠期支票必填）
+}
+
 export function createEmptyPaymentAllocation(): PaymentAllocation {
   return {
     subProjectId: '',
@@ -99,6 +108,7 @@ export interface PaymentRequestData {
   description: string;      // 請款說明（以換行分隔，最多建議16行）
 
   extraAllocations?: PaymentAllocation[]; // 同一張單合併請款的其他分案（空或未定義＝單一分案）
+  paymentSplits?: PaymentSplit[]; // 分次付款明細（空或未定義＝一次付清）
 }
 
 export function createInitialPaymentRequestData(): PaymentRequestData {

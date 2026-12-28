@@ -12,6 +12,7 @@
 import { SealApprovalData, INITIAL_SEAL_APPROVAL_DATA } from '../models/sealApproval';
 import { PaymentRequestData, INITIAL_PAYMENT_REQUEST_DATA, createEmptyPaymentAllocation } from '../models/paymentRequest';
 import { getExtraAllocations, totalCurrentAmount } from './paymentAllocations';
+import { getPaymentSplits } from './paymentSplits';
 import type { SaveFormPayload, FormRecord } from '../models/backend';
 import { restoreStoredTaxId } from './companyLookup';
 import { parsePaymentAmount } from '../utils/format';
@@ -249,6 +250,7 @@ export function deserializePaymentRequest(record: FormRecord): PaymentRequestDat
       budgetItemId: resolvedBudgetItemId,
       budgetItemName: raw.budgetItemName || '',
       extraAllocations: getExtraAllocations(raw).map((item) => ({ ...createEmptyPaymentAllocation(), ...item })),
+      paymentSplits: raw.paymentSplits ? getPaymentSplits(raw) : undefined,
       bankAccount: {
         ...INITIAL_PAYMENT_REQUEST_DATA.bankAccount,
         ...(raw.bankAccount || {}),

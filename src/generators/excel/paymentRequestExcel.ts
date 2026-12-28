@@ -3,6 +3,7 @@ import { PaymentRequestData } from '../../models/paymentRequest';
 import { parseDateParts } from '../../utils/date';
 import { formatPaymentBankAccount, calculatePaymentAmounts, parsePaymentAmount } from '../../utils/format';
 import { allocationDetailLines, combinePaymentAllocations, type PaymentPrevious } from '../../services/paymentAllocations';
+import { applyPaymentSplits, paymentSplitLines } from '../../services/paymentSplits';
 import { clearCellRange, updateSheetCell, updateSheetCellFormula } from './ooxmlHelper';
 
 /**
@@ -17,8 +18,8 @@ import { clearCellRange, updateSheetCell, updateSheetCellFormula } from './ooxml
  */
 export async function generatePaymentRequestExcel(rawData: PaymentRequestData, previousAmounts?: PaymentPrevious): Promise<Blob> {
   // 合併多分案：主表金額填合計，請款說明最上方寫入分案明細。
-  const data = combinePaymentAllocations(rawData);
-  const detailLines = allocationDetailLines(rawData, previousAmounts);
+  const data = applyPaymentSplits(combinePaymentAllocations(rawData));
+  const detailLines = [...allocationDetailLines(rawData, previousAmounts), ...paymentSplitLines(rawData)];
   const response = await fetch('/templates/請款單.xlsx');
   if (!response.ok) {
     throw new Error('無法載入請款單母版檔案');

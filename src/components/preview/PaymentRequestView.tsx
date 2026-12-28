@@ -1,8 +1,10 @@
 import React from 'react';
 import { PaymentRequestData } from '../../models/paymentRequest';
 import { parseDateParts } from '../../utils/date';
+import { mergeDescriptionLines } from '../../utils/description';
 import { calculatePaymentAmounts, formatCurrency, formatPaymentBankAccount, parsePaymentAmount } from '../../utils/format';
 import { combinePaymentAllocations, hasMultipleAllocations, summarizeAllocations, type PaymentPrevious } from '../../services/paymentAllocations';
+import { applyPaymentSplits, paymentSplitRows } from '../../services/paymentSplits';
 
 interface Props {
   data: PaymentRequestData;
@@ -11,11 +13,12 @@ interface Props {
 }
 
 const DETAIL_GRID = '1.5fr 1.7fr 0.55fr 1.15fr 1.15fr 1.25fr';
+const SPLIT_GRID = '1fr 1.6fr 1.2fr 1.2fr';
 
 export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmounts, id = 'payment-request-view' }) => {
   // 合併多分案時，主表金額欄位填所有分案合計，分案明細放在請款說明區最上方。
   const isMulti = hasMultipleAllocations(rawData);
-  const data = combinePaymentAllocations(rawData);
+  const data = applyPaymentSplits(combinePaymentAllocations(rawData));
   const detailRows = isMulti ? summarizeAllocations(rawData, previousAmounts) : [];
   const applyDateParts = parseDateParts(data.applyDate);
   const dueDateParts = parseDateParts(data.dueDate);
@@ -28,7 +31,7 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
   const balanceAmt = contractAmt - cumulative.payable;
 
   const formattedBank = formatPaymentBankAccount(data);
-  const descLines = data.description ? data.description.split('\n') : [];
+  const descLines = mergeDescriptionLines(data.description);
   const displayLinesCount = 16;
   const detailLines: React.ReactNode[] = isMulti ? [
     <div key="detail-head" className="grid gap-1 font-bold text-[11px]" style={{ gridTemplateColumns: DETAIL_GRID }}>
@@ -46,6 +49,22 @@ export const PaymentRequestView: React.FC<Props> = ({ data: rawData, previousAmo
       </div>
     )),
   ] : [];
+  const splitRows = paymentSplitRows(rawData);
+  if (splitRows.length) {
+    detailLines.push(
+      <div key="split-head" className="grid gap-1 font-bold text-[11px]" style={{ gridTemplateColumns: SPLIT_GRID }}>
+        <span>【分次付款】</span><span>付款方式</span><span className="text-right">金額</span><span className="text-right">到期日</span>
+      </div>,
+      ...splitRows.map((row, index) => (
+        <div key={`split-${index}`} className="grid gap-1 text-[11px]" style={{ gridTemplateColumns: SPLIT_GRID }}>
+          <span className="pl-1.5">{row.label}</span>
+          <span>{row.method}</span>
+          <span className="text-right font-mono">{row.amount}</span>
+          <span className="text-right font-mono">{row.dueDate}</span>
+        </div>
+      )),
+    );
+  }
   const displayLines: React.ReactNode[] = [];
   for (let i = 0; i < displayLinesCount; i++) {
     displayLines.push(i < detailLines.length ? detailLines[i] : descLines[i - detailLines.length] || '');

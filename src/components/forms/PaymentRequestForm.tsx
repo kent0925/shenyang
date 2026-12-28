@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { BudgetClaimSummaryButton } from '../master-data/BudgetClaimSummary';
 import { ExtraAllocationsSection } from './ExtraAllocationsSection';
+import { PaymentSplitsSection } from './PaymentSplitsSection';
+import { applyPaymentSplits, getPaymentSplits, paymentSplitLineCount } from '../../services/paymentSplits';
 import { allocationDetailLineCount, allocationsOf, expandPaymentRecords, hasMultipleAllocations } from '../../services/paymentAllocations';
-import { PaymentRequestData } from '../../models/paymentRequest';
+import { PaymentRequestData, type PaymentSplitMethod } from '../../models/paymentRequest';
 import { DEFAULT_COMPANIES } from '../../models/sealApproval';
 import type { Project, Vendor, BudgetItem, FormRecord, SubProject, VendorBankAccount } from '../../models/backend';
 import { getBankAccountKey } from '../../services/vendorSync';
@@ -935,7 +937,24 @@ export const PaymentRequestForm: React.FC<Props> = ({
 
   // 記錄使用者主動點選的群組（支援尚未勾選子項目時之展開狀態）
   const [localGroup, setLocalGroup] = useState<'check' | 'other' | null>(null);
-  const activeGroup = currentGroup || localGroup;
+  const isSplitPayment = getPaymentSplits(data).length > 0;
+  const activeGroup = isSplitPayment ? 'split' : currentGroup || localGroup;
+
+  // 改為分次付款：第一次沿用目前的付款方式與到期日
+  const handleSelectSplit = () => {
+    if (isSplitPayment) return;
+    const sr = data.specialRequirements;
+    const method: PaymentSplitMethod = sr.cashiersCheck ? 'cashiersCheck'
+      : sr.postDatedCheck ? 'postDatedCheck'
+      : sr.offsetBorrowing ? 'offsetBorrowing' : 'wireTransfer';
+    onChange({
+      ...data,
+      paymentSplits: [
+        { method, amount: '', dueDate: (method === 'postDatedCheck' && sr.postDatedDate) || data.dueDate },
+        { method: 'wireTransfer', amount: '', dueDate: '' },
+      ],
+    });
+  };
 
   // 使用者切換大區塊時執行互斥清理
   const handleSelectGroup = (group: 'check' | 'other') => {
@@ -943,6 +962,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
     if (group === 'check') {
       onChange({
         ...data,
+        paymentSplits: undefined,
         specialRequirements: {
           ...data.specialRequirements,
           wireTransfer: false,
@@ -952,6 +972,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
     } else if (group === 'other') {
       onChange({
         ...data,
+        paymentSplits: undefined,
         specialRequirements: {
           ...data.specialRequirements,
           cashiersCheck: false,
@@ -1066,8 +1087,8 @@ export const PaymentRequestForm: React.FC<Props> = ({
 
   const descLines = data.description ? data.description.split('\n') : [];
   const lineCount = descLines.length;
-  // 合併多分案時，請款說明區最上方會先放分案明細，可用行數相對減少。
-  const detailLineCount = allocationDetailLineCount(data);
+  // 合併多分案或分次付款時，請款說明區最上方會先放明細，可用行數相對減少。
+  const detailLineCount = allocationDetailLineCount(data) + paymentSplitLineCount(data);
   const descLineLimit = 16 - detailLineCount;
   const isOverLimit = lineCount > descLineLimit;
 
@@ -2043,12 +2064,14 @@ export const PaymentRequestForm: React.FC<Props> = ({
             <div className="relative">
               <input
                 type="date"
-                value={data.dueDate}
+                value={isSplitPayment ? applyPaymentSplits(data).dueDate : data.dueDate}
+                disabled={isSplitPayment}
                 onChange={(e) => onChange({ ...data, dueDate: e.target.value })}
-                className="w-full px-3 py-2 pl-9 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 bg-white"
+                className="w-full px-3 py-2 pl-9 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 bg-white disabled:bg-slate-100 disabled:text-slate-600"
               />
               <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
             </div>
+            {isSplitPayment && <p className="mt-1 text-xs text-slate-600">分次付款中最早的到期日，請在下方付款方式修改。</p>}
           </div>
         </div>
 
@@ -2382,6 +2405,30 @@ export const PaymentRequestForm: React.FC<Props> = ({
               </div>
             )}
           </div>
+
+          {/* 大區塊 C：分次付款 */}
+          <div
+            className={`border rounded-lg transition-colors p-3.5 ${
+              activeGroup === 'split'
+                ? 'bg-white border-blue-300 shadow-sm ring-1 ring-blue-500/20'
+                : 'bg-slate-100/60 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            <label className="flex items-center gap-2.5 cursor-pointer select-none">
+              <input
+                type="radio"
+                name="paymentGroup"
+                value="split"
+                checked={activeGroup === 'split'}
+                onChange={handleSelectSplit}
+                className="w-4 h-4 text-blue-600 focus:ring-blue-500 border-slate-300 cursor-pointer"
+              />
+              <span className="text-sm font-bold text-slate-800">分次付款</span>
+            </label>
+            {activeGroup === 'split' && (
+              <PaymentSplitsSection data={data} onChange={onChange} errors={errors} canAdd={detailLineCount < 16} />
+            )}
+          </div>
         </div>
       </div>
 
@@ -2392,7 +2439,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
             請款說明（逐行輸入或按 Enter 換行）
           </label>
           <span className={`text-xs ${isOverLimit ? 'text-amber-600 font-bold' : 'text-slate-500'}`}>
-            目前：{lineCount} 行（{detailLineCount ? `分案明細佔 ${detailLineCount} 行，建議上限 ${descLineLimit} 行` : 'Excel 母版建議上限 16 行'}）
+            目前：{lineCount} 行（{detailLineCount ? `明細佔 ${detailLineCount} 行，建議上限 ${descLineLimit} 行` : 'Excel 母版建議上限 16 行'}）
           </span>
         </div>
         <textarea
@@ -2409,7 +2456,7 @@ export const PaymentRequestForm: React.FC<Props> = ({
             <div>
               <p className="font-bold">說明超過表單預留的 {descLineLimit} 行</p>
               <p>
-                Excel 會將超出的文字合併到最後一格。預覽與 PDF 只顯示前 {descLineLimit} 行。
+                Excel 會將超出的文字合併到最後一格。預覽與 PDF 會先接回編號項目的斷行，再顯示前 {descLineLimit} 行。
               </p>
             </div>
           </div>
